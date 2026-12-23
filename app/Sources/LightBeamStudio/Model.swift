@@ -60,11 +60,10 @@ final class Model: ObservableObject {
     @Published private(set) var job: Job?
     @Published private(set) var isPlanning = false
     @Published private(set) var problem: String?
-    @Published private(set) var linkedPicture = false
+    /// Settings being typed that are not usable yet.
+    @Published var unfinished: Set<String> = []
     @Published private(set) var thumbnails: [UUID: NSImage] = [:]
     @Published private(set) var connected = false
-    /// The driver could not confirm that the beam is off.
-    @Published var beamWarning: String?
 
     private var jobKey: Key?
     private var wanted: Key?
@@ -75,6 +74,7 @@ final class Model: ObservableObject {
     private var loading = true
     private var timer: Timer?
     private static let planner = DispatchQueue(label: "plan", qos: .userInitiated)
+    private static let quiet = DispatchQueue(label: "thumbnails", qos: .utility)
     private static let laser = DispatchQueue(label: "laser", qos: .userInteractive)
     private static let usb = DispatchQueue(label: "usb", qos: .utility)
     private static let folder = URL.applicationSupportDirectory.appending(path: "LightBeam Studio")
@@ -84,6 +84,7 @@ final class Model: ObservableObject {
         load()
         loading = false
         choice = designs.first.map { .design($0.id) }
+        fillThumbnails()
         look()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.look() }
@@ -102,8 +103,9 @@ final class Model: ObservableObject {
     func saved(_ f: Finish) -> Recipe { f == .solid ? solid : photo }
     func recipe(of d: Design) -> Recipe { d.custom ?? saved(d.finish) }
 
-    func edit(_ change: (inout Design) -> Void) {
-        guard !phase.isBusy, let id = design?.id, let i = designs.firstIndex(where: { $0.id == id }) else { return }
+    /// Change one design, or the open one.
+    func edit(_ id: UUID? = nil, _ change: (inout Design) -> Void) {
+        guard !phase.isBusy, let id = id ?? design?.id, let i = designs.firstIndex(where: { $0.id == id }) else { return }
         var d = designs[i]
         change(&d)
         if d.custom == saved(d.finish) { d.custom = nil }
@@ -168,13 +170,26 @@ final class Model: ObservableObject {
     // MARK: Planning
 
     var isCurrent: Bool { job != nil && jobKey == wanted && !isPlanning }
-    var canTrace: Bool { !phase.isBusy && connected }
-    var canEngrave: Bool { canTrace && isCurrent && problem == nil }
+    /// The outline must be the shape that will be engraved, so not while a plan is being made.
+    var canTrace: Bool { !phase.isBusy && connected && isCurrent }
+    var canEngrave: Bool { canTrace && problem == nil && unfinished.isEmpty }
 
     private func key() -> Key? {
         if isTest { return Key(metal: testMetal) }
         guard let d = design else { return nil }
         return Key(file: d.file, changed: Self.changed(d.file), recipe: recipe(of: d), finish: d.finish, invert: d.invert, metal: d.metal)
+    }
+
+    /// Pictures for the designs that have not been opened yet.
+    private func fillThumbnails() {
+        for d in designs {
+            let r = recipe(of: d)
+            Self.quiet.async { [weak self] in
+                guard let art = try? Artwork(d.file),
+                      let j = try? Engine.plan(svg: art.svg, recipe: r, finish: d.finish, invert: d.invert, metal: d.metal) else { return }
+                DispatchQueue.main.async { if let self, self.thumbnails[d.id] == nil { self.thumbnails[d.id] = j.image } }
+            }
+        }
     }
 
     private static func changed(_ url: URL) -> Date? {
@@ -187,7 +202,7 @@ final class Model: ObservableObject {
         let k = key()
         guard k != wanted else { return }
         // Keep showing the old picture of the same design while its new one is made.
-        if k?.file != wanted?.file { job = nil; linkedPicture = false }
+        if k?.file != wanted?.file { job = nil }
         wanted = k
         problem = nil
         planning?.cancel()
@@ -198,22 +213,22 @@ final class Model: ObservableObject {
             // Let a slider, or a program that is still saving, settle first.
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
-            let got: Result<(Job, Bool), Error> = await withCheckedContinuation { done in
+            let got: Result<Job, Error> = await withCheckedContinuation { done in
                 Self.planner.async {
                     done.resume(returning: Result {
                         guard let file = k.file, let recipe = k.recipe, let finish = k.finish else {
-                            return (try Engine.testCard(metal: k.metal), false)
+                            return try Engine.testCard(metal: k.metal)
                         }
                         let art = try Artwork(file)
-                        return (try Engine.plan(svg: art.svg, recipe: recipe, finish: finish, invert: k.invert, metal: k.metal), art.hasLinkedPicture)
+                        return try Engine.plan(svg: art.svg, recipe: recipe, finish: finish, invert: k.invert, metal: k.metal)
                     })
                 }
             }
             guard !Task.isCancelled, wanted == k else { return }
             isPlanning = false
             switch got {
-            case .success(let (j, linked)):
-                (job, jobKey, linkedPicture) = (j, k, linked)
+            case .success(let j):
+                (job, jobKey) = (j, k)
                 if let id { thumbnails[id] = j.image }
             case .failure(let e):
                 (job, jobKey) = (nil, nil)
@@ -241,8 +256,8 @@ final class Model: ObservableObject {
     func settle() { if !phase.isBusy { phase = .ready } }
 
     func trace() {
-        guard canTrace else { return }
-        let size = job?.size ?? CGSize(width: 53.34, height: 83.82), length = 60.0
+        guard canTrace, let size = job?.size else { return }
+        let length = 60.0
         let stopper = Stopper(), start = Date()
         begin(stopper, .tracing(left: length))
         Task {
@@ -300,7 +315,6 @@ final class Model: ObservableObject {
         case .failure(let e):
             let text = Self.sentence(e.localizedDescription)
             if text.contains("BEAM MAY STILL BE ON") {
-                beamWarning = text
                 phase = .failed(title: "Switch the laser off", text: "It did not confirm that the beam is off.")
             } else if stopAsked, text.contains("beam is off") {
                 phase = .failed(title: "Stopped", text: "The laser has stopped and the beam is off.")
@@ -308,12 +322,23 @@ final class Model: ObservableObject {
                 phase = .failed(title: title, text: text)
             }
         }
+        if case .failure(let e) = r, e.localizedDescription.contains("BEAM MAY STILL BE ON") { Self.warn(e.localizedDescription) }
         if quitting {
-            // With the beam in doubt, stay open so the warning is seen.
             quitting = false
-            NSApp.reply(toApplicationShouldTerminate: beamWarning == nil)
+            NSApp.reply(toApplicationShouldTerminate: true)
         }
         refresh()
+    }
+
+    /// Its own window, because the main one may already be closed. Waits for an answer.
+    private static func warn(_ why: String) {
+        NSApp.activate()
+        let a = NSAlert()
+        a.alertStyle = .critical
+        a.messageText = "Switch the laser off now"
+        a.informativeText = "The laser did not confirm that the beam is off. Use its emergency stop or power switch.\n\n\(sentence(why))"
+        a.addButton(withTitle: "I switched it off")
+        a.runModal()
     }
 
     /// Quitting in the middle of a run stops the laser first.

@@ -4,7 +4,8 @@ set -e
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
 [ -f jcz150.cor ] || { echo "Copy ComMarker's jcz150.cor into this folder first."; exit 1; }
-cargo build --release -p lightbeam-engine
+# The Terminal program too, so both always drive the laser the same way.
+cargo build --release
 # SwiftPM does not notice a new engine library, so make it link again.
 rm -f app/.build/release/LightBeamStudio
 (cd app && swift build -c release)

@@ -29,6 +29,9 @@ impl Lens {
         // The older kind names itself, in UTF-16, and stores 8-byte floats. The other has 4-byte integers.
         let old: Vec<u8> = "LMC1COR_1.0".encode_utf16().flat_map(u16::to_le_bytes).collect();
         let floats = b.starts_with(&old);
+        if !floats && !b.starts_with(b"JCZ_COR_2") {
+            return Err("this does not look like a lens correction file".into());
+        }
         let (start, size) = if floats { (old.len() + 0x1FA, 8) } else { (old.len() + 0xE, 4) };
         let body = b.get(start..start + SIDE * SIDE * 2 * size).ok_or("too short to be a lens correction file")?;
         let values = body
@@ -93,5 +96,8 @@ pub(crate) mod tests {
         assert_eq!(sample().largest(), 899);
         assert!(Lens::parse(&new[..5000]).unwrap_err().contains("too short"));
         assert!(Lens::parse(&vec![0x55; 80_000]).unwrap_err().contains("does not look like"));
+        let mut huge = new;
+        huge[36..40].copy_from_slice(&90_000i32.to_le_bytes());
+        assert!(Lens::parse(&huge).unwrap_err().contains("does not look like"));
     }
 }

@@ -37,17 +37,12 @@ struct MainView: View {
         .navigationTitle(model.isTest ? "Test card" : model.design?.name ?? "LightBeam Studio")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Label(model.connected ? "Laser connected" : "Laser not found", systemImage: model.connected ? "checkmark" : "cable.connector.slash")
+                Label(model.connected ? "Laser connected" : "Laser not found", systemImage: model.connected ? "checkmark" : "exclamationmark.triangle")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .help(model.connected ? "The laser is plugged in." : "Check that the laser is on, its USB cable is in, and LightBurn is closed.")
             }
-        }
-        .alert("Switch the laser off now", isPresented: Binding { model.beamWarning != nil } set: { if !$0 { model.beamWarning = nil } }) {
-            Button("I switched it off", role: .cancel) {}
-        } message: {
-            Text("The laser did not confirm that the beam is off. Use its emergency stop or power switch.\n\n\(model.beamWarning ?? "")")
         }
     }
 }
@@ -74,20 +69,26 @@ struct Sidebar: View {
                         }
                     }
                 }
-                Section("Settings") {
-                    HStack(spacing: 11) {
-                        Image(systemName: "square.grid.3x3").font(.system(size: 20)).frame(width: 44)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Test card")
-                            Text("Find the best settings").font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 5)
-                    .tag(Model.Choice.testCard)
-                }
             }
             .listStyle(.sidebar)
             .onDeleteCommand { if let id = model.design?.id { model.remove(id) } }
+            Divider()
+            Button { model.choice = .testCard } label: {
+                HStack(spacing: 11) {
+                    Image(systemName: "square.grid.3x3").font(.system(size: 20)).frame(width: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Test card").fontWeight(.medium)
+                        Text("Find the best settings").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background { RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(model.isTest ? 0.12 : 0)) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(8)
+            .accessibilityAddTraits(model.isTest ? .isSelected : [])
             Divider()
             Button { Files.open(into: model) } label: {
                 Label("Add a design", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).frame(height: 44).contentShape(Rectangle())
@@ -167,8 +168,8 @@ struct Bed: View {
             if model.isTest, !model.phase.isBusy, model.job != nil { cells(k) }
             if showSpots, !model.isTest, !model.phase.isBusy, let job = model.job {
                 ForEach(Array(job.spots.prefix(60).enumerated()), id: \.offset) { _, s in
-                    let r = s.box.insetBy(dx: -0.6, dy: -0.6)
-                    RoundedRectangle(cornerRadius: 3).strokeBorder(Color.yellow, lineWidth: 2)
+                    let r = s.box.insetBy(dx: -1.2, dy: -1.2)
+                    RoundedRectangle(cornerRadius: 3).strokeBorder(Color.yellow, lineWidth: 1.5)
                         .frame(width: r.width * k, height: r.height * k)
                         .offset(x: r.minX * k, y: r.minY * k)
                         .allowsHitTesting(false)
@@ -177,6 +178,8 @@ struct Bed: View {
         }
         .frame(width: w, height: h, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 3))
+        // A black card would vanish into a dark window.
+        .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(scheme == .dark ? 0.35 : 0)) }
         .shadow(color: .black.opacity(0.3), radius: 14, y: 9)
         .overlay { if case .tracing = model.phase { TraceLine().padding(-6) } }
         .overlay { if model.isPlanning, model.job == nil { ProgressView().controlSize(.large).environment(\.colorScheme, .dark) } }
@@ -218,10 +221,13 @@ struct Bed: View {
     private var foot: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(notes, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
-                if !model.isTest, let n = model.job?.spots.count, n > 0 { Toggle("Show them on the card", isOn: $showSpots).toggleStyle(.checkbox) }
+                if model.problem == nil, !model.isTest, let job = model.job, !job.spots.isEmpty {
+                    warning("Some lines or gaps are under 0.25 mm and may not engrave cleanly. Text needs to be 2 mm or taller.")
+                    Toggle("Show them on the card", isOn: $showSpots).toggleStyle(.checkbox).padding(.leading, 22)
+                }
+                ForEach(notes, id: \.self) { warning($0) }
             }
-            .padding(notes.isEmpty ? 0 : 10)
+            .padding(notes.isEmpty && model.job?.spots.isEmpty != false ? 0 : 10)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
             Spacer()
             Picker("Size", selection: $actualSize) {
@@ -233,17 +239,17 @@ struct Bed: View {
         .opacity(model.phase.isBusy || model.choice == nil ? 0 : 1)
     }
 
+    private func warning(_ s: String) -> some View {
+        Label(s, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true)
+    }
+
     private var notes: [String] {
         if let p = model.problem { return [p] }
         guard !model.isTest, let job = model.job else { return [] }
         var out: [String] = []
-        let gaps = job.spots.filter(\.isGap).count, lines = job.spots.count - gaps
-        func count(_ n: Int, _ what: String) -> String { "\(n) \(what)\(n == 1 ? "" : "s")" }
-        let fine = [lines > 0 ? count(lines, "line") : nil, gaps > 0 ? count(gaps, "gap") : nil].compactMap { $0 }.joined(separator: " and ")
-        if !fine.isEmpty { out.append("\(fine) under 0.25 mm wide, which may not engrave cleanly.") }
         // Full-bleed art is a choice, so only a near miss is worth saying.
         if job.edge > 0.05, job.edge < 1.95 { out.append(String(format: "Art comes within %.1f mm of the edge. Leave 2 to 3 mm.", job.edge)) }
-        if model.linkedPicture { out.append("A picture in this SVG is linked, so it is missing here. Embed it and save again.") }
+        if job.hasLinkedPicture { out.append("A picture in this SVG is linked, so it is missing here. Embed it and save again.") }
         if job.size.width - job.fitted.width > 0.4 || job.size.height - job.fitted.height > 0.4 {
             out.append(String(format: "The design isn't card shaped. It is centered at %.1f x %.1f mm.", job.fitted.width, job.fitted.height))
         }

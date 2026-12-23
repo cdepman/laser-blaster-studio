@@ -59,6 +59,11 @@ pub fn find() -> Result<Vec<Found>, String> {
     Ok(devices()?.iter().map(describe).collect())
 }
 
+/// Whether there is one board that `open` would accept. Sends nothing to it.
+pub fn connected() -> bool {
+    devices().is_ok_and(|d| d.iter().filter(|d| d.product_id() == BOARD).count() == 1)
+}
+
 fn devices() -> Result<Vec<nusb::DeviceInfo>, String> {
     let all = nusb::list_devices().wait().map_err(|e| format!("could not list USB devices: {e}"))?;
     Ok(all.filter(|d| d.vendor_id() == VENDOR).collect())

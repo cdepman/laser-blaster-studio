@@ -4,7 +4,6 @@ import ImageIO
 /// Reads a design file into an SVG the engine can plan.
 struct Artwork {
     let svg: Data
-    let hasLinkedPicture: Bool
 
     static let types = ["svg", "png", "jpg", "jpeg", "heic", "tif", "tiff"]
     static func isPicture(_ url: URL) -> Bool { url.pathExtension.lowercased() != "svg" }
@@ -12,23 +11,12 @@ struct Artwork {
     init(_ url: URL) throws {
         if Self.isPicture(url) {
             svg = try Self.wrap(url)
-            hasLinkedPicture = false
             return
         }
-        guard var data = try? Data(contentsOf: url), !data.isEmpty else {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
             throw EngineError("This file can't be read. It may have been moved or deleted.")
         }
-        var text = String(decoding: data, as: UTF8.self)
-        // The template's guides are for drawing against, not for engraving.
-        if text.range(of: #"id\s*=\s*["']guides["']"#, options: [.regularExpression, .caseInsensitive]) != nil,
-           let doc = try? XMLDocument(data: data, options: [.nodePreserveAll, .nodeLoadExternalEntitiesNever]),
-           let found = try? doc.nodes(forXPath: "//*[@id='guides' or @id='Guides' or @id='GUIDES']"), !found.isEmpty {
-            found.forEach { $0.detach() }
-            data = doc.xmlData
-            text = String(decoding: data, as: UTF8.self)
-        }
         svg = data
-        hasLinkedPicture = text.range(of: #"<image\b[^>]*?\bhref\s*=\s*["'](?!data:|#)"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// A picture that fills the card, turned to suit it. Its edges may be cropped.

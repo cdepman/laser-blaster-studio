@@ -34,6 +34,7 @@ struct RunBar: View {
             if model.problem != nil { return ("-:--", "This design can't be engraved yet", "The reason is shown under the card.", ink) }
             if !model.connected { return (estimate, "Laser not found", "Check that it's on, its USB cable is in, and LightBurn is closed.", ink) }
             if !model.isCurrent { return (estimate, "Preparing", "Working out the laser's path.", ink) }
+            if !model.unfinished.isEmpty { return (estimate, "Fix the number in red", "It's under Fine tune. The time shown is for the last number that worked.", ink) }
             return (estimate, "Ready", "Put a \(model.isTest ? "spare" : model.metal.rawValue) card on the bed, then trace it to line it up.", ink)
         case .tracing(let left):
             return (clock(left), "Red light is tracing", "Slide the card until its edges meet the light.", Color(red: 0.56, green: 0.08, blue: 0.125))

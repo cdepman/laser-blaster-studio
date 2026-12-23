@@ -65,6 +65,7 @@ final class Job: @unchecked Sendable {
     let fitted: CGSize
     let spots: [Spot]
     let edge: Double
+    let hasLinkedPicture: Bool
 
     fileprivate init(_ raw: OpaquePointer) throws {
         self.raw = raw
@@ -74,6 +75,7 @@ final class Job: @unchecked Sendable {
         page = CGSize(width: i.page_w, height: i.page_h)
         fitted = CGSize(width: i.fitted_w, height: i.fitted_h)
         edge = i.edge
+        hasLinkedPicture = i.linked
         spots = UnsafeBufferPointer(start: i.spots, count: i.spot_count).map {
             Spot(box: CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h), isGap: $0.gap)
         }

@@ -8,13 +8,22 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 type Fail = Box<dyn std::error::Error + Send + Sync>;
 
 /// One conversation with the board at a time.
 static BOARD: Mutex<()> = Mutex::new(());
+
+fn take_board() -> Result<MutexGuard<'static, ()>, Fail> {
+    match BOARD.try_lock() {
+        Ok(g) => Ok(g),
+        // The driver shuts the laser off when it panics, and checks the board is idle before it starts.
+        Err(TryLockError::Poisoned(p)) => Ok(p.into_inner()),
+        Err(TryLockError::WouldBlock) => Err("the laser is busy".into()),
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -46,6 +55,7 @@ pub struct LbInfo {
     pub spots: *const LbSpot,
     pub spot_count: usize,
     pub edge: f64,
+    pub linked: bool,
 }
 
 /// A box in mm from the top left of the card.
@@ -81,6 +91,7 @@ pub struct LbPulse {
 pub struct LbJob {
     spots: Vec<LbSpot>,
     edge: f64,
+    linked: bool,
     steps: Vec<fire::Step>,
     seconds: f64,
     page: (f64, f64),
@@ -124,7 +135,11 @@ fn fonts() -> &'static Fonts {
 fn plan(svg: &[u8], s: &LbSetup) -> Result<LbJob, Fail> {
     let m = flat::material("color-card").map_err(|e| e.to_string())?;
     let text = std::str::from_utf8(svg).map_err(|_| "this SVG is not plain text; export it again")?;
-    let page = flat::Page::new(text, None, fonts()).map_err(|e| e.to_string())?;
+    let page = flat::Page::new(text, None, fonts()).map_err(|e| {
+        let e = e.to_string();
+        // Our own message about a missing font is worth reading; a parser's is not.
+        if e.contains("font") { e } else { "this file isn't a working SVG. Export it again from your design program".into() }
+    })?;
     let own = page.size();
     let size = if own.0 > own.1 { (flat::CARD.1, flat::CARD.0) } else { flat::CARD };
     let recipe = Recipe {
@@ -136,7 +151,7 @@ fn plan(svg: &[u8], s: &LbSetup) -> Result<LbJob, Fail> {
     // Greys are meant to be fine dots, so only solid art is checked for detail.
     let report = check::check(&page, size, mark, FINEST).map_err(|e| e.to_string())?;
     let report = if s.dots { Report { spots: vec![], ..report } } else { report };
-    finish(job, s.card, own, report)
+    Ok(LbJob { linked: page.linked, ..finish(job, s.card, own, report)? })
 }
 
 fn finish(job: flat::Job, card: [u8; 3], page: (f64, f64), report: Report) -> Result<LbJob, Fail> {
@@ -148,7 +163,7 @@ fn finish(job: flat::Job, card: [u8; 3], page: (f64, f64), report: Report) -> Re
         .collect();
     let seconds = fire::seconds(&steps, &fire::Settings::default())?;
     let spots = report.spots.iter().map(|&Spot { x, y, w, h, gap }| LbSpot { x, y, w, h, gap }).collect();
-    Ok(LbJob { spots, edge: report.edge, steps, seconds, page, size, png })
+    Ok(LbJob { spots, edge: report.edge, linked: false, steps, seconds, page, size, png })
 }
 
 fn grid() -> Result<flat::TestGrid, Fail> {
@@ -175,6 +190,7 @@ pub unsafe extern "C" fn lb_test_card(card: *const u8, error: *mut *mut c_char) 
 #[no_mangle]
 pub unsafe extern "C" fn lb_test_cell(i: usize, out: *mut LbCell) -> bool {
     let Ok(g) = grid() else { return false };
+    let Some(out) = out.as_mut() else { return false };
     let Some(c) = g.cells.get(i) else { return false };
     let r = c.recipe;
     let mut name = [0; 4];
@@ -199,6 +215,7 @@ pub unsafe extern "C" fn lb_test_cell(i: usize, out: *mut LbCell) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn lb_pulse(i: usize, out: *mut LbPulse) -> bool {
     let Some(&(ns, full_khz, max_khz)) = flat::PULSES.get(i) else { return false };
+    let Some(out) = out.as_mut() else { return false };
     *out = LbPulse { ns, full_khz, max_khz };
     true
 }
@@ -236,6 +253,7 @@ pub unsafe extern "C" fn lb_info(job: *const LbJob) -> LbInfo {
         spots: j.spots.as_ptr(),
         spot_count: j.spots.len(),
         edge: j.edge,
+        linked: j.linked,
     }
 }
 
@@ -257,7 +275,9 @@ pub extern "C" fn lb_stop_new() -> *mut LbStop {
 /// `stop` came from `lb_stop_new` and has not been freed.
 #[no_mangle]
 pub unsafe extern "C" fn lb_stop(stop: *mut LbStop) {
-    (*stop).0.store(true, Ordering::Relaxed);
+    if let Some(s) = stop.as_ref() {
+        s.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// # Safety
@@ -271,7 +291,7 @@ pub unsafe extern "C" fn lb_stop_free(stop: *mut LbStop) {
 
 #[no_mangle]
 pub extern "C" fn lb_connected() -> bool {
-    lightbeam_board::find().is_ok_and(|f| f.len() == 1)
+    catch_unwind(lightbeam_board::connected).unwrap_or(false)
 }
 
 /// The app never works without the lens file: marks would land in the wrong place.
@@ -293,8 +313,11 @@ pub unsafe extern "C" fn lb_red_card(
         if !(seconds > 0.0 && seconds <= 600.0) {
             return Err("the red light runs for up to 600 seconds".into());
         }
+        if !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
+            return Err("the outline has no size".into());
+        }
         let lens = load(lens)?;
-        let _one = BOARD.try_lock().map_err(|_| "the laser is busy")?;
+        let _one = take_board()?;
         let (x, y) = (width / 2.0, height / 2.0);
         let s = red::Settings { units_per_mm: lens.units_per_mm, lens: Some(lens), ..Default::default() };
         let until = Instant::now() + Duration::from_secs_f64(seconds);
@@ -317,7 +340,7 @@ pub unsafe extern "C" fn lb_engrave(
         let job = job.as_ref().ok_or("nothing to engrave")?;
         let stop = stop.as_ref().ok_or("no way to stop was given")?;
         let lens = load(lens)?;
-        let _one = BOARD.try_lock().map_err(|_| "the laser is busy")?;
+        let _one = take_board()?;
         let s = fire::Settings { units_per_mm: lens.units_per_mm, lens: Some(lens), ..Default::default() };
         fire::engrave(&job.steps, &s, || stop.0.load(Ordering::Relaxed), |done, total| {
             if let Some(p) = progress {
@@ -401,6 +424,9 @@ mod tests {
                 assert!(said(e).contains(if lens.is_some() { "none.cor" } else { "lens file" }));
             }
         }
+        let mut e = null_mut();
+        unsafe { assert!(!lb_red_card(f64::NAN, 83.82, 1.0, std::ptr::null(), stop, &mut e)) };
+        assert!(said(e).contains("no size"));
         unsafe { lb_stop_free(stop) };
     }
 }

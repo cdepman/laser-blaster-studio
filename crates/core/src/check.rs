@@ -20,7 +20,6 @@ pub struct Spot {
 
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    /// Largest first.
     pub spots: Vec<Spot>,
     /// Smallest distance from a mark to the edge, mm.
     pub edge: f64,
@@ -28,6 +27,9 @@ pub struct Report {
 
 /// Look for lines and gaps narrower than `limit` mm. Greys count as marked from half tone up.
 pub fn check(page: &Page, size: (f64, f64), mark: Mark, limit: f64) -> Result<Report> {
+    if !(limit > 0.0 && limit.is_finite()) {
+        return Err("the smallest detail must be more than 0 mm".into());
+    }
     let (nx, ny, v) = page.marks(size, PX, mark)?;
     let mut edge = f64::MAX;
     for (i, _) in v.iter().enumerate().filter(|(_, m)| **m) {
@@ -46,7 +48,24 @@ pub fn check(page: &Page, size: (f64, f64), mark: Mark, limit: f64) -> Result<Re
         found.extend(groups(&lost, nx, ny).into_iter().map(|g| (g.0, Spot { gap, ..g.1 })));
     }
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
-    Ok(Report { spots: found.into_iter().map(|f| f.1).collect(), edge })
+    Ok(Report { spots: join(found.into_iter().map(|f| f.1).collect()), edge })
+}
+
+/// One box for spots within a millimetre of each other, such as the letters of a line of text.
+fn join(spots: Vec<Spot>) -> Vec<Spot> {
+    let near = |a: &Spot, b: &Spot| a.x < b.x + b.w + 1.0 && b.x < a.x + a.w + 1.0 && a.y < b.y + b.h + 1.0 && b.y < a.y + a.h + 1.0;
+    let mut out: Vec<Spot> = vec![];
+    for mut s in spots {
+        // A box that grows may reach others, so look again until it reaches none.
+        while let Some(i) = out.iter().position(|o| near(o, &s)) {
+            let o = out.swap_remove(i);
+            let (x, y) = (s.x.min(o.x), s.y.min(o.y));
+            let (w, h) = ((s.x + s.w).max(o.x + o.w) - x, (s.y + s.h).max(o.y + o.h) - y);
+            s = Spot { x, y, w, h, gap: s.gap && o.gap };
+        }
+        out.push(s);
+    }
+    out
 }
 
 /// Distance in pixels to the nearest pixel outside `set`, or with `to` the nearest one in it
@@ -159,6 +178,8 @@ mod tests {
         assert!((line.x - 5.0).abs() < 0.3 && (line.w - 25.0).abs() < 0.6, "{line:?}");
         let gap = r.spots.iter().find(|s| s.gap).unwrap();
         assert!((gap.x - 17.0).abs() < 0.1 && (gap.h - 6.0).abs() < 0.4, "{gap:?}");
+        let text = look(r##"<text x="8" y="20" font-family="sans-serif" font-size="1.6" fill="#fff">very small words</text>"##);
+        assert_eq!(text.spots.len(), 1, "{:?}", text.spots);
         assert!((r.edge - 3.0).abs() < 0.1, "{}", r.edge);
     }
 }

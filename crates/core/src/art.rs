@@ -78,9 +78,16 @@ fn clip_is_idle(g: &usvg::Group) -> bool {
         ((q.x - b.left()).abs() < 1e-3 || (q.x - b.right()).abs() < 1e-3)
             && ((q.y - b.top()).abs() < 1e-3 || (q.y - b.bottom()).abs() < 1e-3)
     });
+    // A triangle in the corners passes that too, so all four must be there.
+    let corners = [(b.left(), b.top()), (b.right(), b.top()), (b.right(), b.bottom()), (b.left(), b.bottom())]
+        .iter()
+        .filter(|c| path.points().iter().any(|q| (q.x - c.0).abs() < 1e-3 && (q.y - c.1).abs() < 1e-3))
+        .count();
     clip.clip_path().is_none()
         && boxy
+        && corners == 4
         && path.points().len() <= 5
+        && !path.segments().any(|s| matches!(s, PathSegment::QuadTo(..) | PathSegment::CubicTo(..)))
         && b.left() <= all.left() + 1e-3
         && b.top() <= all.top() + 1e-3
         && b.right() >= all.right() - 1e-3

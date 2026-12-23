@@ -3,7 +3,7 @@
   <!-- White is what the laser marks. Black stays the color of the card. -->
   <rect id="card" width="53.34" height="83.82" fill="#000"/>
   <g id="art"></g>
-  <!-- LightBeam Studio leaves this group out. Delete or hide it if you use the command line. -->
+  <!-- LightBeam Studio leaves this group out. -->
   <g id="guides" fill="none" stroke="#ff3bd4" stroke-width=".12" stroke-dasharray=".8 .6">
     <rect x="2.5" y="2.5" width="48.34" height="78.82" rx="2"/>
     <path d="M26.67 0V83.82M0 41.91H53.34"/>

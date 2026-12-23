@@ -330,3 +330,26 @@ fn bad_models_and_setups_are_refused() {
     let low = Machine { beam_pivot: 1.0, ..Default::default() };
     assert!(Plan::new(&p, &w, &w.apply(&a), low, Recipe::default()).is_err());
 }
+
+#[test]
+fn only_a_whole_rectangle_is_a_clip_that_cuts_nothing() {
+    let load = |d: &str| {
+        let body = format!("<clipPath id='c'><path d='{d}'/></clipPath><g clip-path='url(#c)'><rect x='2' y='2' width='9' height='9'/></g>");
+        art::load(&format!("<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>{body}</svg>"), 0.1, 0.01)
+    };
+    assert!(load("M0 0H50V50H0Z").is_ok());
+    assert!(load("M0 0H50V50Z").is_err());
+    assert!(load("M0 0C50 0 0 50 50 50L0 50Z").is_err());
+}
+
+#[test]
+fn wide_dashes_are_dashed_once() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'><path d='M0 10H39' fill='none' stroke='#000' stroke-width='2' stroke-dasharray='5 3'/></svg>";
+    let a = art::load(svg, 0.1, 0.01).unwrap();
+    let dashes: Vec<_> = a.regions.iter().flat_map(|r| &r.contours).map(|c| {
+        let x = c.iter().map(|p| p.0);
+        x.clone().fold(f64::MIN, f64::max) - x.fold(f64::MAX, f64::min)
+    }).collect();
+    assert_eq!(dashes.len(), 5, "{dashes:?}");
+    assert!(dashes.iter().all(|w| (w - 5.0).abs() < 0.01), "{dashes:?}");
+}

@@ -49,6 +49,7 @@ typedef struct {
     const LbSpot *spots;            // detail too fine to engrave cleanly, owned by the job
     size_t spot_count;
     double edge;                    // from the outermost mark to the edge, mm
+    bool linked;                    // a picture in it is linked, not embedded, so it is missing
 } LbInfo;
 
 // Functions that can fail return NULL or false and set *error, to free with lb_free_text.

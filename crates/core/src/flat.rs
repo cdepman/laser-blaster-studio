@@ -176,6 +176,8 @@ pub struct Job {
 /// Artwork ready to draw at any size and angle.
 pub struct Page {
     tree: usvg::Tree,
+    /// It has a picture that is linked, not embedded.
+    pub linked: bool,
 }
 
 pub struct Fonts(Arc<usvg::fontdb::Database>);
@@ -209,19 +211,52 @@ impl Fonts {
     }
 }
 
+/// Leaves out the template's guides, and says if any picture left is linked. Drawing programs keep
+/// a layer's name as its id or as inkscape:label, and may add a number to it.
+fn tidy(svg: &str) -> (std::borrow::Cow<'_, str>, bool) {
+    use usvg::roxmltree::{Document, ParsingOptions};
+    // The real parser reports what is wrong with a broken file.
+    let Ok(doc) = Document::parse_with_options(svg, ParsingOptions { allow_dtd: true, ..Default::default() }) else {
+        return (svg.into(), false);
+    };
+    let is_guides = |n: &str| n.to_lowercase().strip_prefix("guides").is_some_and(|rest| !rest.contains(char::is_alphabetic));
+    let (mut out, mut from, mut linked) = (String::new(), 0, false);
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        let r = n.range();
+        if r.start < from {
+            continue; // Inside guides that are already gone.
+        }
+        let named = n.attributes().any(|a| (a.name() == "id" || a.name() == "label") && is_guides(a.value()));
+        // Elements that came from an entity point somewhere else in the file.
+        if named && n != doc.root_element() && svg[r.clone()].starts_with('<') {
+            out.push_str(&svg[from..r.start]);
+            from = r.end;
+        } else if matches!(n.tag_name().name(), "image" | "feImage") {
+            let link = n.attributes().find(|a| a.name() == "href").map_or("", |a| a.value().trim());
+            linked |= !link.is_empty() && !link.starts_with('#') && !link.to_lowercase().starts_with("data:");
+        }
+    }
+    if from == 0 {
+        return (svg.into(), linked);
+    }
+    out.push_str(&svg[from..]);
+    (out.into(), linked)
+}
+
 impl Page {
     /// `folder` is where pictures linked from the SVG are looked up.
     pub fn new(svg: &str, folder: Option<&std::path::Path>, fonts: &Fonts) -> Result<Self> {
         let opt = usvg::Options { resources_dir: folder.map(Into::into), font_family: "serif".into(), ..Default::default() };
         let db = fonts.0.clone();
         let font = usvg::FontdbResolver::new(move || db);
-        let tree = usvg::Tree::from_str(svg, &opt, &usvg::Resolvers { font: &font, ..Default::default() })?;
+        let (svg, linked) = tidy(svg);
+        let tree = usvg::Tree::from_str(&svg, &opt, &usvg::Resolvers { font: &font, ..Default::default() })?;
         let mut missing = vec![];
         missing_fonts(tree.root(), fonts, &mut missing);
         if let Some(f) = missing.first() {
             return Err(format!("the SVG uses the font {f}, which is not installed; install it or convert the text to outlines").into());
         }
-        Ok(Self { tree })
+        Ok(Self { tree, linked })
     }
 
     /// The SVG's own size in mm.
@@ -635,5 +670,27 @@ impl TestGrid {
             add(&art, (self.cell, self.cell), c.recipe, (c.at.0, c.at.1 - 1.0))?;
         }
         Ok(job)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guides_are_left_out_and_linked_pictures_noticed() {
+        let look = |body: &str| {
+            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="9mm" height="9mm">{body}</svg>"##);
+            let (text, linked) = tidy(&svg);
+            assert!(Page::new(&svg, None, &Fonts::system()).is_ok());
+            (text.matches("<rect").count(), linked)
+        };
+        for name in [r#"id="guides""#, r#"id="Guides_1_""#, r#"id="layer2" inkscape:label="guides""#] {
+            assert_eq!(look(&format!(r#"<rect width="1" height="1"/><g {name}><g><rect width="2" height="2"/></g><image href="a.png"/></g><rect/>"#)), (2, false));
+        }
+        assert_eq!(look(r#"<g id="guidestar"><rect width="1" height="1"/></g>"#), (1, false));
+        assert!(!look(r##"<!-- <image href="a.png"/> --><image href="data:image/png;base64,"/>"##).1);
+        assert!(look(r##"<image href="a.png"/>"##).1);
+        assert!(look(r##"<filter id="f"><feImage href="a.png"/></filter>"##).1);
     }
 }

@@ -119,10 +119,11 @@ fn batches(steps: &[Step], s: &Settings) -> Result<Vec<Batch>, String> {
         Ok((unit(x)?, unit(y)?))
     };
     let mut out: Vec<Batch> = vec![];
-    let mut at = (32768u16, 32768u16);
+    // Unknown until the first jump: the red light or another program may have left the mirrors anywhere.
+    let mut at: Option<(u16, u16)> = None;
     for step in steps.iter().filter(|t| !t.runs.is_empty()) {
         let ok = (10.0..=8000.0).contains(&step.speed)
-            && step.power > 0.0
+            && (step.power * 40.95).round() >= 1.0 // The board's smallest power.
             && step.power <= 100.0
             && (1.0..=4000.0).contains(&step.khz)
             && (2..=500).contains(&step.ns);
@@ -155,11 +156,13 @@ fn batches(steps: &[Step], s: &Settings) -> Result<Vec<Batch>, String> {
                 new.add([0x800F, 100, 0, 0, 0], 0.0);
                 laser.iter().for_each(|&e| new.add(e, 0.0));
                 settle = 0;
+                at = None; // So every batch starts with the beam off and a jump, wherever the mirrors are.
                 out.push(new);
             }
             let batch = out.last_mut().unwrap();
-            if a != at {
-                let d = gap(at, a);
+            if at != Some(a) {
+                // From an unknown place, allow time for the longest jump.
+                let d = at.map_or(u16::MAX, |at| gap(at, a));
                 let mm = d as f64 / s.units_per_mm;
                 let want = if mm > LONG { SETTLE_LONG } else { SETTLE };
                 if want != settle {
@@ -168,9 +171,17 @@ fn batches(steps: &[Step], s: &Settings) -> Result<Vec<Batch>, String> {
                 }
                 batch.add([0x8001, a.0, a.1, 0, d], mm / s.travel + want as f64 * 1e-5);
             }
-            let d = gap(a, b);
-            batch.add([0x8005, b.0, b.1, 0, d], d as f64 / s.units_per_mm / step.speed + s.off_delay as f64 * 1e-6);
-            at = b;
+            // A list entry can't hold a longer distance than 65535, so corner to corner takes two.
+            let mid = |p: u16, q: u16| ((p as u32 + q as u32) / 2) as u16;
+            let half = (gap(a, b) == u16::MAX).then(|| (mid(a.0, b.0), mid(a.1, b.1)));
+            let mut from = a;
+            for to in half.into_iter().chain([b]) {
+                let d = gap(from, to);
+                batch.add([0x8005, to.0, to.1, 0, d], d as f64 / s.units_per_mm / step.speed);
+                from = to;
+            }
+            batch.seconds += s.off_delay as f64 * 1e-6;
+            at = Some(b);
         }
     }
     if out.is_empty() {
@@ -232,6 +243,7 @@ impl<L: Link> Beam<L> {
 
     fn draw(&mut self, job: &[Batch], lens: Option<&Lens>, stop: impl Fn() -> bool, mut progress: impl FnMut(f64, f64)) -> Result<f64, String> {
         const STOPPED: &str = "stopped before the end";
+        const EARLY: &str = "the board stopped in the middle of the job";
         for c in SET_UP {
             self.now(c)?;
         }
@@ -249,7 +261,7 @@ impl<L: Link> Beam<L> {
         let start = Instant::now();
         for batch in job {
             self.now(LIST_RESET)?;
-            let mut running = false;
+            let (mut running, mut seen_busy) = (false, false);
             for part in batch.list.chunks(LIST_LEN) {
                 let waiting = Instant::now();
                 loop {
@@ -257,6 +269,12 @@ impl<L: Link> Beam<L> {
                         return Err(STOPPED.into());
                     }
                     let status = self.now(VERSION)?;
+                    // Each batch ends with its own end mark, so stopping before that means something
+                    // else stopped it. Never start the beam again by itself.
+                    if seen_busy && status & BUSY == 0 {
+                        return Err(EARLY.into());
+                    }
+                    seen_busy |= status & BUSY != 0;
                     if status & READY != 0 {
                         break;
                     }
@@ -272,7 +290,7 @@ impl<L: Link> Beam<L> {
                 self.link.send(&bytes)?;
                 self.now(LIST_CLOSE)?;
                 if !running {
-                    self.now(LIST_RUN)?;
+                    seen_busy = self.now(LIST_RUN)? & BUSY != 0;
                     running = true;
                 }
             }
@@ -282,12 +300,18 @@ impl<L: Link> Beam<L> {
                 if stop() {
                     return Err(STOPPED.into());
                 }
-                idle = if self.now(VERSION)? & BUSY == 0 { idle + 1 } else { 0 };
+                let busy = self.now(VERSION)? & BUSY != 0;
+                seen_busy |= busy;
+                idle = if busy { 0 } else { idle + 1 };
                 if sent.elapsed().as_secs_f64() > batch.seconds * 4.0 + 10.0 {
                     return Err("the board took far longer than expected".into());
                 }
                 progress(start.elapsed().as_secs_f64(), total);
                 std::thread::sleep(Duration::from_millis(3));
+            }
+            // Work this long can't come and go between two looks.
+            if !seen_busy && batch.seconds > 0.2 {
+                return Err("the board did not start the job".into());
             }
         }
         Ok(start.elapsed().as_secs_f64())
@@ -330,7 +354,10 @@ mod tests {
         running: bool,
         /// Seen an end mark, so the board may go idle.
         ended: bool,
-        at: (u16, u16),
+        /// None until a jump: a line from there would burn a stray mark.
+        at: Option<(u16, u16)>,
+        quits_after: Option<usize>,
+        asleep: bool,
         /// ns, period, power, speed
         laser: [u16; 4],
         burned: Vec<((u16, u16), (u16, u16), [u16; 4])>,
@@ -344,14 +371,14 @@ mod tests {
     impl Fake {
         fn draw(&mut self, w: [u16; 6]) {
             match w[0] {
-                0x8001 => self.at = (w[1], w[2]),
+                0x8001 => self.at = Some((w[1], w[2])),
                 0x8005 => {
                     assert!(self.amplifier && self.enabled && self.port == 1, "marking without being ready");
                     assert!(self.laser.iter().all(|&v| v > 0), "marking before the laser is set: {:?}", self.laser);
-                    let (a, b) = (self.at, (w[1], w[2]));
+                    let (a, b) = (self.at.expect("the beam came on before a jump"), (w[1], w[2]));
                     assert_eq!(w[4], gap(a, b), "wrong distance");
                     self.burned.push((a, b, self.laser));
-                    self.at = b;
+                    self.at = Some(b);
                 }
                 0x8002 => self.ended = true,
                 0x8026 => self.laser[0] = w[1],
@@ -392,7 +419,7 @@ mod tests {
             match w[0] {
                 0x02 => f.enabled = false,
                 0x04 => f.enabled = true,
-                0x05 => (f.running, f.ended) = (true, false),
+                0x05 => (f.running, f.ended, f.at) = (!f.asleep, false, None),
                 0x12 => {
                     assert!(!f.running || f.stuck, "list memory cleared while drawing");
                     f.lists.clear();
@@ -412,6 +439,9 @@ mod tests {
                         }
                         // Like the real board: busy until it meets an end mark.
                         f.running = !f.ended || f.stuck;
+                        if f.quits_after.is_some_and(|n| f.burned.len() > n) {
+                            f.running = false;
+                        }
                     }
                 }
                 0x15..=0x1D | 0x2E | 0x40 => {}
@@ -498,6 +528,36 @@ mod tests {
     }
 
     #[test]
+    fn a_board_that_quits_early_or_never_starts_is_not_started_again() {
+        // Short lines, so one batch takes several lists.
+        let line = |i: usize| ((0.0, i as f64 * 0.05), (1.0, i as f64 * 0.05));
+        let job = [Step { speed: 1000.0, power: 30.0, khz: 60.0, ns: 100, runs: (0..1000).map(line).collect() }];
+        let f = Rc::new(RefCell::new(Fake { quits_after: Some(10), ..Default::default() }));
+        let r = Beam { link: f.clone(), started: false }.run(&batches(&job, &Settings::default()).unwrap(), None, || false, |_, _| {});
+        assert!(r.unwrap_err().contains("in the middle") && f.borrow().dark());
+        assert!(f.borrow().burned.len() < 200);
+        let (f, r) = go(Fake { asleep: true, ..Default::default() }, usize::MAX);
+        assert!(r.unwrap_err().contains("did not start") && f.borrow().dark());
+    }
+
+    #[test]
+    fn a_job_that_starts_at_the_centre_still_jumps_there_first() {
+        let one = [Step { speed: 1000.0, power: 30.0, khz: 60.0, ns: 100, runs: vec![((0.0, 0.0), (5.0, 0.0))] }];
+        let list = &batches(&one, &Settings::default()).unwrap()[0].list;
+        let (jump, mark) = (list.iter().position(|c| c[0] == 0x8001), list.iter().position(|c| c[0] == 0x8005));
+        assert_eq!(list[jump.unwrap()][1..3], [32768, 32768]);
+        assert!(jump < mark);
+    }
+
+    #[test]
+    fn a_line_from_corner_to_corner_keeps_its_length() {
+        let one = [Step { speed: 1000.0, power: 30.0, khz: 60.0, ns: 100, runs: vec![((-75.0, -75.0), (75.0, 75.0))] }];
+        let list = &batches(&one, &Settings::default()).unwrap()[0].list;
+        let length: f64 = list.iter().filter(|c| c[0] == 0x8005).map(|c| c[4] as f64 / UNITS_PER_MM).sum();
+        assert!((length - 150.0 * 2f64.sqrt()).abs() < 0.02, "{length}");
+    }
+
+    #[test]
     fn another_job_is_left_alone() {
         let (f, r) = go(Fake { running: true, stuck: true, ..Default::default() }, usize::MAX);
         assert!(r.unwrap_err().contains("another job"));
@@ -513,6 +573,7 @@ mod tests {
             batches(&t, &s).err().unwrap()
         };
         assert!(with(|t| t.power = 101.0).contains("out of range"));
+        assert!(with(|t| t.power = 0.01).contains("out of range"));
         assert!(with(|t| t.speed = f64::NAN).contains("out of range"));
         assert!(with(|t| t.runs.push(((0.0, 0.0), (90.0, 0.0)))).contains("outside the lens field"));
         assert!(batches(&[], &s).err().unwrap().contains("nothing to engrave"));
