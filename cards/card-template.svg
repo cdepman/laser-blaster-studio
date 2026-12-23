@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="53.34mm" height="83.82mm" viewBox="0 0 53.34 83.82">
+<!-- 1 unit = 1 mm. Black is left alone and white is engraved on a dark card. Greys become dots.
+     Draw in the artwork layer. The upload page removes the guides layer. -->
+<rect id="card" width="53.34" height="83.82" fill="#000"/>
+<g id="artwork"></g>
+<g id="guides" fill="none" stroke="#0af" stroke-width=".15" stroke-dasharray="1 1">
+<rect x="2.5" y="2.5" width="48.34" height="78.82" rx="2"/>
+<path d="M26.67,0V83.82M0,41.91H53.34"/>
+</g>
+</svg>

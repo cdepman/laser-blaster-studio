@@ -1,0 +1,13 @@
+[package]
+name = "lightbeam-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Casing geometry, wrapping, job planning and simulation. Never talks to hardware."
+
+[dependencies]
+resvg = "0.51"
+usvg = { version = "0.51", default-features = false }
+
+[dev-dependencies]
+resvg = "0.51"

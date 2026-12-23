@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/board", "crates/cli", "crates/engine"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Drawing pages and test previews is slow without this.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = 1

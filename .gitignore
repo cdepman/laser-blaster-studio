@@ -1,0 +1,41 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Swift / macOS app
+/app/.build/
+/app/.swiftpm/
+/LightBeam Studio.app/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Machine-specific calibration files (copy from ComMarker)
+*.cor
+
+# Generated previews and temporary outputs
+/out/
+/*.png
+/cards/*.png
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

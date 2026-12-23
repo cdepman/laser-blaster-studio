@@ -1,0 +1,13 @@
+[package]
+name = "lightbeam-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "What the Mac app links to: planning, the red light and engraving, as plain C functions."
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+lightbeam-core = { path = "../core" }
+lightbeam-board = { path = "../board" }

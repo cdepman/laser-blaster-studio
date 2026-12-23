@@ -1,0 +1,10 @@
+[package]
+name = "lightbeam"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+lightbeam-core = { path = "../core" }
+lightbeam-board = { path = "../board" }
+ctrlc = { version = "3", features = ["termination"] }

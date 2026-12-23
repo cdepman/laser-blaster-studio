@@ -1,0 +1,9 @@
+[package]
+name = "lightbeam-board"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "USB link to the laser's controller board: identify it and drive the red light."
+
+[dependencies]
+nusb = "0.2"
