@@ -1,6 +1,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// The name people see. It is set in Info.plist only. The settings folder and the bundle identifier keep the first name,
+/// so that saved work and permissions carry over.
+let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "This app"
+
 @main
 struct LightBeamApp: App {
     @NSApplicationDelegateAdaptor private var delegate: Delegate
@@ -8,7 +12,7 @@ struct LightBeamApp: App {
     @AppStorage("actualSize") private var actualSize = false
 
     var body: some Scene {
-        Window("LightBeam Studio", id: "main") {
+        Window(appName, id: "main") {
             MainView(actualSize: $actualSize)
                 .environmentObject(model)
                 .frame(minWidth: 940, minHeight: 620)
@@ -26,6 +30,9 @@ struct LightBeamApp: App {
                 Button("New Wide Text Card") { if model.newCard(wide: true) { model.addText() } }
                     .disabled(model.phase.isBusy)
                 Button("Save Blank Card Template…") { Files.saveTemplate() }
+                Divider()
+                Button("Open Casing Sample") { model.addCasingSample() }.disabled(model.phase.isBusy)
+                Button("Save Blank Casing Template…") { Files.saveCasingTemplate(whole: model.design?.casing?.layout?.whole ?? true) }
                 Divider()
                 Button("Export SVG with Text…") { Files.export(model) }
                     .keyboardShortcut("e")
@@ -111,6 +118,19 @@ enum Files {
                 throw EngineError("Choose another name. This file is the design itself, which would then have its text twice.")
             }
             try Data(model.svgWithText().utf8).write(to: to, options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([to])
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
+    static func saveCasingTemplate(whole: Bool) {
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.svg]
+        p.nameFieldStringValue = whole ? "Casing template.svg" : "Casing template, body only.svg"
+        guard p.runModal() == .OK, let to = p.url else { return }
+        do {
+            try Data(CasingArt.template(whole: whole).utf8).write(to: to, options: .atomic)
             NSWorkspace.shared.activateFileViewerSelecting([to])
         } catch {
             NSAlert(error: error).runModal()

@@ -7,6 +7,7 @@
 pub mod fire;
 pub mod lens;
 pub mod red;
+pub mod rotary;
 
 use nusb::transfer::{Bulk, In, Out};
 use nusb::MaybeFuture;

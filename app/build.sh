@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build "LightBeam Studio.app" in the project folder. Needs Rust and Apple's command line tools.
+# Build the Mac app in the project folder. Its name comes from app/Info.plist. Needs Rust and Apple's command line tools.
 set -e
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=15.0
@@ -9,11 +9,12 @@ cargo build --release
 # SwiftPM does not notice a new engine library, so make it link again.
 rm -f app/.build/release/LightBeamStudio
 (cd app && swift build -c release)
-APP="LightBeam Studio.app"
+NAME=$(plutil -extract CFBundleName raw app/Info.plist)
+APP="$NAME.app"
 NEW="target/app/$APP"
 rm -rf "$NEW"
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
-cp app/.build/release/LightBeamStudio "$NEW/Contents/MacOS/"
+cp app/.build/release/LightBeamStudio "$NEW/Contents/MacOS/$NAME"
 cp app/Info.plist "$NEW/Contents/"
 cp -R app/Resources/* jcz150.cor "$NEW/Contents/Resources/"
 codesign --force --sign - "$NEW"

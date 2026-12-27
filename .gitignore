@@ -6,7 +6,7 @@
 # Swift / macOS app
 /app/.build/
 /app/.swiftpm/
-/LightBeam Studio.app/
+/*.app/
 *.xcodeproj/
 *.xcworkspace/
 xcuserdata/

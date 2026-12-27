@@ -1,6 +1,10 @@
 //! What the Mac app links to. Plain C functions over the planner and the board driver; the header
 //! is app/Sources/CLightBeam/include/lightbeam.h. There is deliberately no command or address that a script could use to
 //! fire: only the app's own window calls `lb_engrave`.
+mod casing;
+mod desk;
+mod rotary;
+
 use lightbeam_board::{fire, lens::Lens, red};
 use lightbeam_core::burn::{self, Beam, Burn};
 use lightbeam_core::contour;
@@ -156,6 +160,8 @@ pub struct LbJob {
     path: Arc<burn::Path>,
     strength: f64,
     texts: Vec<Facts>,
+    /// For a silver card, whose lines have to land on whole steps of the mirrors.
+    silver: bool,
     /// What the red light follows, in the same mm as the lines: right and away from the middle.
     shapes: Vec<Vec<flat::Pt>>,
 }
@@ -223,10 +229,7 @@ fn plan(svg: &[u8], s: &LbSetup, texts: Vec<Item>) -> Result<LbJob, Fail> {
         (lines, dots) = (silver::rows(lines, false).map_err(|e| e.to_string())?, silver::rows(dots, true).map_err(|e| e.to_string())?);
     }
     let job = flat::plan_with(&page, &parts, &over, size, lines, dots, mark, m.spot).map_err(|e| e.to_string())?;
-    let fine = s.silver.then(|| {
-        let (a, b) = (silver::fill(&job, recipe(s.solid)), silver::fill(&job, recipe(s.photo)));
-        flat::Job { layers: a.layers.into_iter().zip(b.layers).map(|(a, b)| if a.photo { b } else { a }).collect(), ..a }
-    });
+    let fine = if s.silver { Some(silver::fill(&job, &recipe(s.solid), &recipe(s.photo)).map_err(|e| e.to_string())?) } else { None };
     let mut report = check::look(&page, Some(&parts), Some(&over), size, mark, FINEST).map_err(|e| e.to_string())?;
     report.spots.extend(thin);
     let (solid, photo) = (parts.has_solid() || !over.is_empty(), parts.has_photo());
@@ -235,7 +238,7 @@ fn plan(svg: &[u8], s: &LbSetup, texts: Vec<Item>) -> Result<LbJob, Fail> {
     };
     // How dark silver gets isn't known until its test card is engraved.
     let strength = if s.silver { 1.0 } else { removes(solid, s.solid).min(removes(photo, s.photo)) };
-    Ok(LbJob { linked: page.linked, cropped: page.cropped(), solid, photo, strength, texts: facts, ..finish(job, fine, own, report)? })
+    Ok(LbJob { linked: page.linked, cropped: page.cropped(), solid, photo, strength, texts: facts, silver: s.silver, ..finish(job, fine, own, report)? })
 }
 
 /// `fine` is what the laser draws, if that is not `job` itself. Pictures are made from `job`.
@@ -256,7 +259,7 @@ fn finish(job: flat::Job, fine: Option<flat::Job>, page: (f64, f64), report: Rep
     let path = Arc::new(burn::Path::new(shown.iter().map(|s| (beam(s), &s.runs[..])), s.travel, pause, seconds));
     let spots = report.spots.iter().map(|&Spot { x, y, w, h, gap }| LbSpot { x, y, w, h, gap }).collect();
     let steps = fine.unwrap_or(shown);
-    Ok(LbJob { spots, edge: report.edge, linked: false, cropped: false, solid: true, photo: true, steps, seconds, page, size, path, strength: 1.0, texts: vec![], shapes })
+    Ok(LbJob { spots, edge: report.edge, linked: false, cropped: false, solid: true, photo: true, steps, seconds, page, size, path, strength: 1.0, texts: vec![], silver: false, shapes })
 }
 
 fn grid() -> Result<flat::TestGrid, Fail> {
@@ -281,7 +284,10 @@ pub unsafe extern "C" fn lb_test_card(error: *mut *mut c_char) -> *mut LbJob {
 /// `error` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn lb_silver_card(error: *mut *mut c_char) -> *mut LbJob {
-    let job = guard(error, || finish(silver::test_card(fonts()).map_err(|e| e.to_string())?, None, flat::CARD, Report::default()));
+    let job = guard(error, || {
+        // The test card has every line of its squares, and no photo.
+        Ok(LbJob { silver: true, photo: false, ..finish(silver::test_card(fonts()).map_err(|e| e.to_string())?, None, flat::CARD, Report::default())? })
+    });
     job.map_or(std::ptr::null_mut(), |j| Box::into_raw(Box::new(j)))
 }
 
@@ -611,6 +617,22 @@ pub unsafe extern "C" fn lb_red_card(
     .is_some()
 }
 
+/// Mirror units per mm for a job. The planner put silver's lines on whole steps, so those are engraved at its
+/// own scale. The lens file must be made for the same one, to within half a step across a card.
+fn scale(job: &LbJob, lens: &Lens) -> Result<f64, Fail> {
+    if !job.silver {
+        return Ok(lens.units_per_mm);
+    }
+    if job.photo {
+        return Err("photos and fades can't be engraved on silver yet".into());
+    }
+    let own = 1.0 / silver::STEP;
+    if (lens.units_per_mm - own).abs() * flat::CARD.1 / 2.0 > 0.5 {
+        return Err("this lens file is for another lens than the one silver cards are planned for".into());
+    }
+    Ok(own)
+}
+
 /// FIRES THE ENGRAVING LASER.
 /// # Safety
 /// As `lb_red_card`; `job` is live for the whole call and `context` suits `progress`.
@@ -623,8 +645,9 @@ pub unsafe extern "C" fn lb_engrave(
         let job = job.as_ref().ok_or("nothing to engrave")?;
         let stop = stop.as_ref().ok_or("no way to stop was given")?;
         let lens = load(lens)?;
+        let units_per_mm = scale(job, &lens)?;
         let _one = take_board()?;
-        let s = fire::Settings { units_per_mm: lens.units_per_mm, lens: Some(lens), ..Default::default() };
+        let s = fire::Settings { units_per_mm, lens: Some(lens), ..Default::default() };
         fire::engrave(&job.steps, &s, || stop.0.load(Ordering::Relaxed), |done, total| {
             if let Some(p) = progress {
                 p(done, total, context);
@@ -839,6 +862,32 @@ mod tests {
             }
             lb_free_job(job);
         }
+    }
+
+    #[test]
+    fn silver_refuses_greys_photos_and_other_lenses() {
+        let r = LbRecipe { speed: 1500.0, power: 45.0, khz: 200.0, pitch: 0.0024, turn: 0.0, ns: 9, passes: 1 };
+        let plan = |art: &str, style: u8| unsafe {
+            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="53.98mm" height="85.6mm" viewBox="0 0 53.98 85.6"><rect x="5" y="5" width="6" height="6"/>{art}</svg>"##);
+            let mut e = null_mut();
+            let job = lb_plan(svg.as_ptr(), svg.len(), &LbSetup { solid: r, photo: r, style, mark_dark: true, silver: true }, &mut e);
+            if job.is_null() { Err(said(e)) } else { Ok(Box::from_raw(job)) }
+        };
+        for style in 0..2 {
+            assert!(plan(r##"<rect x="20" y="30" width="10" height="10" fill="#808080"/>"##, style).is_err_and(|e| e.contains("greys")));
+        }
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../jcz150.cor");
+        let Ok(mut lens) = Lens::load(&real) else { return println!("no lens file here, so its scale was not checked") };
+        let shape = plan("", 0).unwrap();
+        // Every step across a card lands on the next whole one, with the scale that is used.
+        for units in [scale(&shape, &lens).unwrap(), lens.units_per_mm] {
+            let at = |k: i32| (32768.0 + k as f64 * silver::STEP * units).round() as i32;
+            assert!((-17809..17809).all(|k| at(k + 1) - at(k) == 1), "{units}");
+        }
+        let fade = r##"<linearGradient id="g"><stop stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient><rect x="10" y="50" width="20" height="10" fill="url(#g)"/>"##;
+        assert!(scale(&plan(fade, 0).unwrap(), &lens).is_err_and(|e| e.to_string().contains("photos")));
+        lens.units_per_mm *= 1.001;
+        assert!(scale(&shape, &lens).is_err_and(|e| e.to_string().contains("another lens")));
     }
 
     #[test]

@@ -17,7 +17,7 @@ MATERIALS = ("color-card", "silver-card", "brass")
 FINISHES = {"solid": ["--tone", "solid", "--pitch", "0.03", "--passes", "2", "--turn", "90"], "shaded": []}
 BUSY = threading.Lock()
 
-PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><title>LightBeam cards</title>
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Laser Blaster Studio cards</title>
 <style>
 body{margin:0;font:16px/1.5 -apple-system,sans-serif;background:#f4f3ef;color:#1b1c20}
 main{max-width:980px;margin:auto;padding:32px 24px;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:40px}
@@ -271,7 +271,7 @@ class Page(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     if not os.path.exists(APP):
-        sys.exit("Build LightBeam first: cargo build --release")
+        sys.exit("Build the lightbeam command first: cargo build --release")
     try:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Page)
     except OSError:

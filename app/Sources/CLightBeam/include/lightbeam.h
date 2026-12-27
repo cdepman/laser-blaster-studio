@@ -138,3 +138,145 @@ bool lb_outline(const LbJob *job, size_t shape, size_t i, double *x, double *y);
 // progress gets seconds done and seconds expected, on the calling thread.
 bool lb_engrave(const LbJob *job, const char *lens, const LbStop *stop,
                 void (*progress)(double done, double total, void *context), void *context, char **error);
+
+// Cartridge cases, only to look at for now. LbCasing is not an LbJob, so nothing that moves the laser takes one.
+// Places are mm from the head and turns from the seam. The page is flat: from the head on the left to the mouth, and one turn down.
+typedef struct LbCasing LbCasing;
+
+typedef struct {
+    double size;        // of one repeat: 1 touches the next one
+    double along;       // mm toward the mouth, on the page
+    double around;      // turns
+    uint32_t repeats;   // around the case
+    bool whole;         // body, shoulder and neck, or only the body
+    bool dark;          // the pattern is the dark parts of the art
+    bool away;          // cut everything but the pattern
+    bool fill;          // repeat it along the case too, over the whole area
+} LbLayout;
+
+typedef struct {
+    double page_w, page_h;  // mm
+    double z0, z1;          // the engraved area
+    double body, neck;      // where the body ends and the neck begins
+    double tile_w, tile_h;  // one repeat on the page
+    double share;           // of the area that is cut, 0 to 1
+    double fine_from;       // the first place with something too fine, or -1
+    size_t spot_count;
+    bool cut;               // some art is past the ends of the area
+    bool meets;             // the art meets itself at the seam
+} LbCasingInfo;
+
+// The layout to begin with for some art.
+bool lb_casing_start(const uint8_t *svg, size_t len, LbLayout *out, char **error);
+// NULL and an error if the art can't go on a case.
+LbCasing *lb_casing_new(const uint8_t *svg, size_t len, const LbLayout *layout, char **error);
+void lb_casing_free(LbCasing *c);
+LbCasingInfo lb_casing_info(const LbCasing *c);
+// Details that are too fine, on the page.
+bool lb_casing_spot(const LbCasing *c, size_t i, LbSpot *out);
+// From a place on the page, 0 to 1 each way, to the case, and back for the way along it.
+bool lb_casing_at(const LbCasing *c, double x, double y, double *z, double *turn);
+double lb_casing_page(const LbCasing *c, double z);
+// Where a part of the way along the metal is, 0 to 1.
+double lb_casing_skin_z(const LbCasing *c, double f);
+bool lb_casing_marked(const LbCasing *c, double z, double turn);
+// How much of each pixel is cut, one byte each: over the page, or over the metal's own skin, which a solid model needs.
+bool lb_casing_draw(const LbCasing *c, bool skin, size_t w, size_t h, uint8_t *out);
+// A normal map for a skin, 4 bytes a pixel. How deep it looks is only an illustration.
+bool lb_casing_relief(const uint8_t *skin, size_t w, size_t h, float strength, uint8_t *out);
+// The outline of the case, head to mouth. False past the end.
+bool lb_casing_point(size_t i, double *z, double *r);
+double lb_casing_radius(double z);
+// A blank page at true size with the parts of the case drawn on it. Free with lb_free_text.
+char *lb_casing_template(bool whole, char **error);
+
+// A casing job on the rotary, to watch before there is one. An LbRun is not an LbJob either.
+typedef struct LbRun LbRun;
+
+// Measured on the machine. 0 is not measured yet, and then the plan assumes something.
+typedef struct {
+    double pivot;           // mm from best focus up to where the beam seems to swing from
+    double base, shoulder, neck, length; // the case, mm
+    uint32_t steps;         // of the rotary, per turn
+    uint32_t looped_steps, looped_turns; // a line came back onto itself with these
+    int32_t way;            // 1 turns like the plan, -1 the other way
+} LbRotary;
+
+typedef struct {
+    double seconds, burning, turning;
+    size_t stage_count;     // lens heights
+    size_t stop_count;      // waits for a person
+    double stop;            // seconds one may take: a guess, and not in the others
+    uint32_t passes, turns;
+    uint32_t missing;       // not measured: 1 steps, 2 the line coming back, 4 the way it turns, 8 pivot, 16 size
+} LbRunInfo;
+
+typedef struct {
+    double z0, z1;          // mm from the head
+    double lower;           // how far the lens goes down before it
+    double start, end;      // seconds
+    double skin0, skin1;    // along the skin, 0 to 1
+    uint32_t strips;        // in a turn
+} LbStage;
+
+typedef struct {
+    double at;              // seconds
+    double lower;           // the lens, mm. 0 is a stop to clean the case
+    uint32_t zone;
+} LbHalt;
+
+typedef struct {
+    double part;            // of the strip, 0 to 1
+    double turned;          // turns since the start
+    double first;           // where strip 0 begins on this pass, in turns from the seam
+    uint32_t zone, pass, strip;
+    bool is_turning;
+} LbMoment;
+
+// Stops to clean the case after each `clean` passes, if more follow there. 0 never does.
+LbRun *lb_run_new(const uint8_t *svg, size_t len, const LbLayout *layout, const LbRotary *setup, uint32_t passes, uint32_t clean, char **error);
+void lb_run_free(LbRun *r);
+LbRunInfo lb_run_info(const LbRun *r);
+bool lb_run_stage(const LbRun *r, size_t i, LbStage *out);
+bool lb_run_halt(const LbRun *r, size_t i, LbHalt *out);
+bool lb_run_at(const LbRun *r, double seconds, LbMoment *out);
+// How many passes a place has had by then.
+uint32_t lb_run_passes(const LbRun *r, const LbMoment *m, double z, double turn);
+
+// Measuring the rotary, with the red light and the laser disabled. The window talks to an LbDesk from any thread while
+// lb_desk_run blocks another.
+typedef struct LbDesk LbDesk;
+
+typedef struct {
+    uint32_t kind;          // 0 ready, 1 on the way, 2 a turn is over, 3 no answer: warn now, the rest takes seconds
+    uint32_t at;            // steps from where it began
+    double seconds;
+    bool was_seen;          // the board said that it was moving
+    uint16_t reading[4];    // its own answer about the position
+} LbDeskEvent;
+
+// Steps of a first move, and the position past which a second kind of first move is needed.
+extern const uint32_t LB_DESK_FIRST, LB_DESK_PROVEN;
+
+LbDesk *lb_desk_new(void);
+void lb_desk_free(LbDesk *d);
+// Ends everything at once.
+void lb_desk_stop(const LbDesk *d);
+// The button is down. Letting go ends a turn after the short move under way.
+void lb_desk_hold(const LbDesk *d, bool down);
+// Orders are taken in turn.
+// 0 the line, 1 the outline, 2 the ruler, -1 dark.
+void lb_desk_show(const LbDesk *d, int32_t shape);
+// The first of these is always tiny and slow, and lb_desk_saw has to follow it.
+void lb_desk_turn(const LbDesk *d, uint32_t steps, bool gentle);
+void lb_desk_cross(const LbDesk *d);
+// 1 it turned a little, 0 nothing, 2 too much.
+void lb_desk_saw(const LbDesk *d, uint8_t what);
+void lb_desk_finish(const LbDesk *d);
+
+// TURNS THE ROTARY, never fires the laser. Blocks. Only a held button may lead here. Without `turns` there is only light.
+bool lb_desk_run(const LbDesk *d, const LbRotary *setup, bool turns, const char *lens, void (*tell)(LbDeskEvent, void *), void *context, char **error);
+
+// Sums. `likely` is 0 if the reading can't tell yet.
+bool lb_desk_steps(uint32_t sent, uint32_t turns, double diameter, double *measured, double *off, uint32_t *likely);
+bool lb_desk_pivot(double block, double low, double high, double *pivot, double *off);

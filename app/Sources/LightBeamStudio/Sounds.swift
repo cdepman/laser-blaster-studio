@@ -116,8 +116,9 @@ final class Sounds: ObservableObject {
     /// The beam may still be on. Plays until `quiet`, at full volume, even with sounds turned off.
     func alarm() {
         rest()
+        // One that already sounds goes on without a gap.
+        guard let p = players[.problem], !(p.isPlaying && p.numberOfLoops == -1) else { return }
         quiet()
-        guard let p = players[.problem] else { return }
         p.numberOfLoops = -1
         p.setVolume(1, fadeDuration: 0)
         p.currentTime = 0

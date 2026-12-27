@@ -1,4 +1,4 @@
-# LightBeam Studio
+# Laser Blaster Studio
 
 Design, place and engrave artwork on flat stock and turned objects with a ComMarker B6 MOPA.
 macOS only for now. This is the core: geometry, planning, simulation and a
@@ -46,20 +46,24 @@ recipe settings.
 
 | Setting | Default | How it gets measured |
 | --- | --- | --- |
-| Rotary steps per turn | 12800 | Turn the R5 once and check a pen mark |
-| Beam pivot height | 210 mm | Compare marks at two heights |
+| Rotary steps per turn | 12800 | A red line and a mark on the case: first after one turn, then after as many as a job has. Owners of the R5 report 3200, 12800 and 64000 |
+| Beam pivot height | 210 mm | The same red shape at two heights |
 | Focus range | 1.1 mm | Ramp test on brass |
 | Spot width | 0.05 mm | Measure a single line on brass |
 | Casing size | CIP maximum | Calipers, `--measured` |
 
 ## The Mac app
 
-    ./app/build.sh          builds "LightBeam Studio.app" here; needs jcz150.cor in this folder
+    ./app/build.sh          builds "Laser Blaster Studio.app" here; needs jcz150.cor in this folder
 
 SwiftUI, in `app/`. It links the Rust engine directly (`crates/engine`, header in
 `app/Sources/CLightBeam/include`). It fires the laser only while a person holds the engrave
 button for 1.5 seconds: there is no command, key or menu for it. Run it or the terminal
 commands, not both at once.
+
+The name people see is set in `app/Info.plist`. The code, the `lightbeam` command, the bundle
+identifier and the settings folder (Application Support, "LightBeam Studio") keep the first name,
+so that saved work carries over.
 
 Text (T, or "Add text") goes over a design without changing its file. It is kept for each design in
 Application Support, is always engraved as filled shapes, and is planned again after every change.
@@ -69,6 +73,10 @@ Sounds say what the laser is doing (Settings, Command-comma). The start and the 
 recordings in `app/Resources/Sounds`, and the rest are made by `tools/make_sounds.py`. Your own
 files for the start and the finish are kept in Application Support.
 
+Designs can go on a .50 BMG casing too. The app wraps them, and plays a practice run on the rotary: every strip, the
+stops to clean the case, and the one to lower the lens at the shoulder. What is measured on the machine is kept with the settings, and has no defaults that
+look like measurements. The app can't trace or engrave a casing yet.
+
 ## Layout
 
 - `app`: the Mac app.
@@ -76,6 +84,7 @@ files for the start and the finish are kept in Application Support.
 
 - `crates/core`: outline, model import, wrap, plan, simulator, flat stock. No hardware access.
 - `crates/board`: USB. Queries, the red light, and `fire.rs`, which engraves.
+  `rotary.rs` turns the R5 with the laser disabled. The app's "Measure the rotary" window uses it, with the red light and never the laser, and only while a button is held. It has only met a pretend board.
 - `crates/cli`: the `lightbeam` command.
 
 ## Flat stock

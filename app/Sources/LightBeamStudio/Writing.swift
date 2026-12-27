@@ -7,7 +7,7 @@ extension Model {
     var openTexts: [TextBox] { design.flatMap { texts[$0.id] } ?? [] }
     var text: TextBox? { openTexts.first { $0.id == textID } }
     /// Locked while the laser moves.
-    var canWrite: Bool { !phase.isBusy && !isTest }
+    var canWrite: Bool { !phase.isBusy && !isTest && !isCasing }
 
     /// The finished picture is out of date, so the texts are drawn on the bare design instead.
     var showsLiveText: Bool { isWriting || isDragging || shownTexts != openTexts.filter { !Lettering.of($0).isEmpty } }
@@ -164,7 +164,7 @@ extension Model {
         guard let d = design else { throw EngineError("No design is open.") }
         let art = try Artwork(d.file)
         // As it is engraved: letters in the color that is marked, and clear space in the other.
-        let (ink, ground) = d.invert ? ("#000", "#fff") : ("#fff", "#000")
+        let (ink, ground) = d.marksDark ? ("#000", "#fff") : ("#fff", "#000")
         let parts = openTexts.map { t in Lettered.svg(t, clear: t.space(overPhoto: facts[t.id]?.overPhoto ?? false), letters: ink, ground: ground) }
         var group = parts.map(\.bare).joined() + parts.map(\.letters).joined()
         if Self.isBlank(d.file) {

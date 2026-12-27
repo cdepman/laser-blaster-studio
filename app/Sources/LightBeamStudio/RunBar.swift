@@ -54,6 +54,7 @@ struct RunBar: View {
         let takes = time.map { " Engraving takes about \($0)." } ?? ""
         switch model.phase {
         case .ready:
+            if model.isCasing { return Status(title: "Casings can't be engraved yet", text: "Get the fit right and watch a practice run. Engraving comes once the rotary is connected and measured.") }
             if model.choice == nil { return Status(title: "No design yet", text: "Add a design to start.") }
             if model.problem != nil { return Status(title: "This design can't be engraved yet", text: "The reason is shown under the card.") }
             if !model.connected { return Status(title: "Laser not found", text: "Check that it's on, its USB cable is in, and LightBurn is closed." + takes) }
@@ -64,6 +65,8 @@ struct RunBar: View {
             return Status(left: left, title: "Red light is tracing", text: !model.hasOutline ? "There is no artwork yet, so this is the card's edge." : model.around == .card ? "Slide the card until its edges meet the light." : "This is where the artwork goes. Slide the card to suit.", color: .trace, light: true)
         case .engraving(let done, let total):
             return Status(left: max(0, total - done), title: "Engraving", text: "\(model.isTest ? "Test card" : model.design?.name ?? "Card"). Keep your glasses on.", color: .engrave, light: true)
+        case .measuring:
+            return Status(mark: "ruler", title: "Measuring the rotary", text: "Red light only. The laser is disabled.", color: .trace, light: true)
         case .stopping:
             return Status(mark: "hourglass", title: "Stopping", text: "Waiting for the laser to confirm. Keep your glasses on.", color: Color(white: 0.3))
         case .done(let seconds):
@@ -76,6 +79,8 @@ struct RunBar: View {
     @ViewBuilder
     private var actions: some View {
         switch model.phase {
+        // Nothing moves the laser for a casing.
+        case .ready where model.isCasing: EmptyView()
         case .ready:
             Button { model.trace() } label: {
                 HStack(spacing: 12) {
@@ -87,7 +92,7 @@ struct RunBar: View {
             .buttonStyle(.plain).disabled(!model.canTrace).opacity(model.canTrace ? 1 : 0.4)
             .help("Traces the artwork with the red light, and the card's edge if you switch to it. The engraving beam stays off.")
             HoldButton()
-        case .tracing, .engraving, .stopping:
+        case .tracing, .engraving, .measuring, .stopping:
             if model.phase.isTracing { AroundSwitch() }
             Button { model.stop() } label: {
                 Text("Stop").font(.system(size: 26, weight: .bold)).modifier(BigButton(width: model.phase.isTracing ? 180 : 320, fill: state.light ? .black : .white, ink: state.light ? .white : .black))

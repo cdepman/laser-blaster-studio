@@ -68,7 +68,7 @@ impl Wrap {
     }
 
     /// Fraction along the page to distance along the surface.
-    fn s_of_page(&self, f: f64) -> f64 {
+    pub fn s_of_page(&self, f: f64) -> f64 {
         let last = self.table[self.table.len() - 1];
         match self.fit {
             Fit::TrueLength => f * last.1,

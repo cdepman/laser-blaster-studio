@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="53.98mm" height="85.6mm" viewBox="0 0 53.98 85.6">
-  <title>LightBeam card, 53.98 x 85.6 mm</title>
+  <title>Laser Blaster Studio card, 53.98 x 85.6 mm</title>
   <!-- White is what the laser marks. Black stays the color of the card. -->
   <rect id="card" width="53.98" height="85.6" fill="#000"/>
   <g id="art"></g>
-  <!-- LightBeam Studio leaves this group out. -->
+  <!-- Laser Blaster Studio leaves this group out. -->
   <g id="guides" fill="none" stroke="#ff3bd4" stroke-width=".12" stroke-dasharray=".8 .6">
     <rect x="2.5" y="2.5" width="48.98" height="80.6" rx="2"/>
     <path d="M26.99 0V85.6M0 42.8H53.98"/>

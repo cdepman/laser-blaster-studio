@@ -6,11 +6,14 @@
 use crate::flat::{self, Cell, Fonts, Job, Layer, Mark, Page, Pt, Recipe, Run, Tone, CARD};
 use crate::Result;
 
-/// The smallest move of the mirrors with the B6's 150 mm lens, mm.
+/// The smallest move of the mirrors with the B6's 150 mm lens, mm. Silver jobs are engraved at exactly this scale:
+/// the engine refuses a lens file made for another one.
 pub const STEP: f64 = 157.5 / 65536.0;
 /// Rows of the grid that shapes and photos are worked out on, in steps.
 const ROW: usize = 4;
 const DOT: usize = 20;
+/// Why some art is refused.
+pub const GREYS: &str = "flat greys can't be engraved on silver yet. Make them black or white in the design";
 
 /// How far apart the lines of a recipe are, in whole steps.
 pub fn steps(r: &Recipe) -> usize {
@@ -29,10 +32,15 @@ pub fn rows(r: Recipe, photo: bool) -> Result<Recipe> {
     Ok(out)
 }
 
-/// The job with every row filled with lines as far apart as `r` says.
-pub fn fill(job: &Job, r: Recipe) -> Job {
-    let p = steps(&r) as i64;
+/// The job with every row filled with lines as far apart as `solid`, or for photos `photo`, says.
+/// Only for level rows, which is all that `rows` gives. Flat greys are drawn at a slant, so they are refused.
+pub fn fill(job: &Job, solid: &Recipe, photo: &Recipe) -> Result<Job> {
+    let half = job.height / 2.0;
     let fine = |l: &Layer| {
+        if l.runs.iter().any(|(a, b)| a.1 != b.1) {
+            return Err(GREYS.into());
+        }
+        let p = steps(if l.photo { photo } else { solid }) as i64;
         let n = ((l.recipe.pitch / STEP).round() as i64 / p).max(1);
         let mut runs = Vec::with_capacity(l.runs.len() * n as usize);
         for &(a, b) in &l.runs {
@@ -40,12 +48,36 @@ pub fn fill(job: &Job, r: Recipe) -> Job {
             let first = (a.1 / STEP - ((n - 1) * p) as f64 / 2.0 + 0.25).floor() as i64;
             for k in 0..n {
                 let y = (first + k * p) as f64 * STEP;
+                // The outer lines of a row on the edge would be past it.
+                if y.abs() > half {
+                    continue;
+                }
                 runs.push(if k % 2 == 0 { ((a.0, y), (b.0, y)) } else { ((b.0, y), (a.0, y)) });
             }
         }
-        Layer { recipe: Recipe { pitch: p as f64 * STEP, ..l.recipe }, runs, photo: l.photo }
+        Ok(Layer { recipe: Recipe { pitch: p as f64 * STEP, ..l.recipe }, runs, photo: l.photo })
     };
-    Job { width: job.width, height: job.height, layers: job.layers.iter().map(fine).collect() }
+    let out = Job { width: job.width, height: job.height, layers: job.layers.iter().map(fine).collect::<Result<_>>()? };
+    agree(job, &out)?;
+    Ok(out)
+}
+
+/// Pictures are made from `shown` and the laser draws `drawn`. Refuses them unless, layer by layer, they
+/// cover as much of the card, in the same place.
+pub fn agree(shown: &Job, drawn: &Job) -> Result<()> {
+    let look = |l: &Layer| {
+        let long: f64 = l.runs.iter().map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum();
+        let ends = l.runs.iter().flat_map(|r| [r.0, r.1]);
+        let side = |f: fn(&Pt) -> f64| ends.clone().map(|q| f(&q)).fold(f64::MIN, f64::max);
+        (long * l.recipe.pitch, [side(|q| q.0), side(|q| -q.0), side(|q| q.1), side(|q| -q.1)])
+    };
+    let same = shown.layers.len() == drawn.layers.len()
+        && shown.layers.iter().zip(&drawn.layers).all(|(a, b)| {
+            let ((ink, box_a), (laid, box_b)) = (look(a), look(b));
+            // Rows are up to 0.05 mm apart, and half of one can be past the edge.
+            (ink - laid).abs() <= 0.02 * ink + 0.05 && box_a.iter().zip(box_b).all(|(p, q)| (p - q).abs() < 0.06)
+        });
+    if same { Ok(()) } else { Err("the picture and the laser's path don't match, so this can't be engraved".into()) }
 }
 
 /// Side of a test square, in steps: 2.3 mm. Every spacing on the card divides it. Small, because the card is thin and these settings are hot.
@@ -111,7 +143,7 @@ pub fn test_card(fonts: &Fonts) -> Result<Job> {
         let part = flat::plan(&Page::new(&svg, None, fonts)?, SIZE, rows(ink, false)?, Tone::Solid, Mark::Dark, 0.05)?;
         let to = (whole(at.0) as f64 * STEP, whole(at.1) as f64 * STEP);
         let shift = |q: Pt| (q.0 + to.0, q.1 + to.1);
-        label.runs.extend(fill(&part, ink).layers.iter().flat_map(|l| &l.runs).map(|r| (shift(r.0), shift(r.1))));
+        label.runs.extend(fill(&part, &ink, &ink)?.layers.iter().flat_map(|l| &l.runs).map(|r| (shift(r.0), shift(r.1))));
         Ok(())
     };
     for i in 0..5 {

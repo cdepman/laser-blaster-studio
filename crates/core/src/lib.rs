@@ -5,6 +5,7 @@
 
 pub mod art;
 pub mod burn;
+pub mod casing;
 pub mod check;
 pub mod contour;
 pub mod flat;
@@ -13,6 +14,7 @@ pub mod overlay;
 pub mod plan;
 pub mod preview;
 pub mod profile;
+pub mod rotary;
 pub mod scan;
 pub mod silver;
 pub mod sim;

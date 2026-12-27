@@ -250,6 +250,36 @@ final class Stopper: @unchecked Sendable {
     deinit { lb_stop_free(raw) }
 }
 
+/// A session of measuring the rotary: red light and turning, with the laser disabled.
+final class Desk: @unchecked Sendable {
+    private let raw: OpaquePointer = lb_desk_new()
+    deinit { lb_desk_free(raw) }
+
+    enum Shape: Int32 { case dark = -1, line, outline, ruler }
+    enum Saw: UInt8 { case nothing, aLittle, tooMuch }
+
+    func stop() { lb_desk_stop(raw) }
+    func hold(_ down: Bool) { lb_desk_hold(raw, down) }
+    func show(_ s: Shape) { lb_desk_show(raw, s.rawValue) }
+    func turn(_ steps: Int, gentle: Bool) { lb_desk_turn(raw, UInt32(clamping: steps), gentle) }
+    func cross() { lb_desk_cross(raw) }
+    func saw(_ s: Saw) { lb_desk_saw(raw, s.rawValue) }
+    func finish() { lb_desk_finish(raw) }
+
+    /// TURNS THE ROTARY. Blocks until it is over. Called only when a person has held the button down.
+    func run(_ setup: RotarySetup, turns: Bool, tell: @escaping (LbDeskEvent) -> Void) throws {
+        final class Box { let call: (LbDeskEvent) -> Void; init(_ c: @escaping (LbDeskEvent) -> Void) { call = c } }
+        let box = Box(tell)
+        var error: UnsafeMutablePointer<CChar>?, setup = setup.raw
+        let ok = withExtendedLifetime((self, box)) {
+            lb_desk_run(raw, &setup, turns, Engine.lens, { e, context in
+                Unmanaged<Box>.fromOpaque(context!).takeUnretainedValue().call(e)
+            }, Unmanaged.passUnretained(box).toOpaque(), &error)
+        }
+        guard ok else { throw EngineError(taking: error) }
+    }
+}
+
 /// The red light for one press of Trace outline. It can change shape on the way: the light around
 /// one shape has ended, and the board has said so, before the next one starts.
 final class Tracer: @unchecked Sendable {

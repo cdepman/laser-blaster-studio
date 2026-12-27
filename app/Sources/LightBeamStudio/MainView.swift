@@ -42,10 +42,11 @@ struct MainView: View {
             Button("OK") {}
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([u.file]) }
         } message: { u in
-            Text((u.design == nil ? "LightBeam Studio started with its defaults." : "The design itself is fine, and is shown without text.")
+            Text((u.design == nil ? "\(appName) started with its defaults." : "The design itself is fine, and is shown without text.")
                 + " The old file is kept as \(u.file.lastPathComponent)." + (u.moved ? "" : " Changes won't be saved until it is moved."))
         }
-        .navigationTitle(model.isTest ? "Test card" : model.design?.name ?? "LightBeam Studio")
+        .sheet(isPresented: $model.isMeasuring) { MeasureRotary() }
+        .navigationTitle(model.isTest ? "Test card" : model.design?.name ?? appName)
     }
 }
 
@@ -58,7 +59,7 @@ struct Sidebar: View {
                 Section("Designs") {
                     ForEach(model.designs) { d in
                         HStack(spacing: 11) {
-                            Thumbnail(image: model.thumbnails[d.id], metal: d.metal)
+                            Thumbnail(image: model.thumbnails[d.id], metal: d.metal, isCasing: d.isCasing)
                             Text(d.name).lineLimit(2)
                         }
                         .padding(.vertical, 3)
@@ -110,11 +111,12 @@ struct Sidebar: View {
 struct Thumbnail: View {
     let image: NSImage?
     let metal: Metal
+    var isCasing = false
 
     var body: some View {
-        let wide = (image?.size.width ?? 0) > (image?.size.height ?? 1)
+        let wide = isCasing || (image?.size.width ?? 0) > (image?.size.height ?? 1)
         ZStack {
-            Color(metal)
+            if isCasing { Color(.sRGB, red: CasingArt.brass.0, green: CasingArt.brass.1, blue: CasingArt.brass.2) } else { Color(metal) }
             if let image { Image(nsImage: image).resizable().interpolation(.high) }
         }
         .frame(width: wide ? 44 : 28, height: wide ? 28 : 44)
@@ -140,6 +142,8 @@ struct Bed: View {
             (scheme == .dark ? Color(white: 0.17) : Color(red: 0.81, green: 0.823, blue: 0.815))
             if model.choice == nil {
                 empty
+            } else if model.isCasing {
+                CasingBed()
             } else {
                 // The card gets the room the notes leave, so they never cover it.
                 VStack(spacing: 0) {

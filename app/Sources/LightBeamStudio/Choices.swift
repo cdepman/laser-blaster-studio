@@ -11,13 +11,18 @@ struct Choices: View {
             VStack(alignment: .leading, spacing: 20) {
                 if model.isTest { testCard }
                 if let d = model.design {
-                    if let t = model.text {
-                        TextPanel(text: t).id(t.id)
+                    object(d)
+                    if d.isCasing {
+                        if let l = d.casing?.layout { CasingChoices(layout: l).id(d.id) }
+                    } else {
+                        if let t = model.text {
+                            TextPanel(text: t).id(t.id)
+                            Divider()
+                        }
+                        artwork(d)
                         Divider()
+                        if d.metal == .silver { silver.id(d.id) } else { laser(d).id(d.id) }
                     }
-                    artwork(d)
-                    Divider()
-                    if d.metal == .silver { silver.id(d.id) } else { laser(d).id(d.id) }
                 }
             }
             .padding(18)
@@ -29,6 +34,17 @@ struct Choices: View {
     }
 
     private func heading(_ s: String) -> some View { Text(s).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader) }
+
+    /// What the design goes on.
+    private func object(_ d: Design) -> some View {
+        Picker("Engrave on", selection: Binding { d.isCasing } set: { model.setCasing($0) }) {
+            Text("Card").tag(false)
+            Text(".50 BMG casing").tag(true)
+        }
+        .pickerStyle(.segmented).labelsHidden().controlSize(.large).modifier(FillsWidth())
+        .disabled(Model.isBlank(d.file))
+        .help(Model.isBlank(d.file) ? "Text cards can't go on a casing." : "Each design remembers how it was on both.")
+    }
 
     /// How the design is read: what gets marked.
     private func artwork(_ d: Design) -> some View {
@@ -85,24 +101,27 @@ struct Choices: View {
         let r = model.silver ?? .silver, most = Pulse.all.first { $0.ns == r.ns }?.maxKHz ?? 1000
         return VStack(alignment: .leading, spacing: 14) {
             heading("Laser settings for silver")
-            Text(model.silver == nil ? "A guess until you pick a square on the silver test card." : "Used for all your silver cards.")
+            Text(model.silver == nil ? "Engrave the silver test card and pick a square. Then you can change these." : "Used for all your silver cards.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button("Open the silver test card") { model.openSilverTest() }.disabled(!model.unfinished.isEmpty)
-            Knob(name: "Power", unit: "%", value: r.power, range: 1...100, typed: 1...100, step: 1) { v in model.setSilver { $0.power = v } }
-            Knob(name: "Speed", unit: "mm/s", value: r.speed, range: 200...4000, typed: 10...8000, step: 50) { v in model.setSilver { $0.speed = v } }
-            NumberField(name: "Line spacing", unit: "mm", value: (r.pitch * 10000).rounded() / 10000, typed: 0.0024...0.1) { v in model.setSilver { $0.pitch = v } }
-                .help("The laser can only place lines in steps of 0.0024 mm, so this is rounded to the nearest one.")
-            HStack {
-                Text("Pulse")
-                Spacer()
-                Picker("Pulse", selection: Binding { r.ns } set: { ns in
-                    model.setSilver { $0.ns = ns; $0.khz = min($0.khz, Pulse.all.first { $0.ns == ns }?.maxKHz ?? $0.khz) }
-                }) {
-                    ForEach(Pulse.all) { Text("\($0.ns) ns").tag($0.ns) }
+            Group {
+                Knob(name: "Power", unit: "%", value: r.power, range: 1...100, typed: 1...100, step: 1) { v in model.setSilver { $0.power = v } }
+                Knob(name: "Speed", unit: "mm/s", value: r.speed, range: 200...4000, typed: 10...8000, step: 50) { v in model.setSilver { $0.speed = v } }
+                NumberField(name: "Line spacing", unit: "mm", value: (r.pitch * 10000).rounded() / 10000, typed: 0.0024...0.1) { v in model.setSilver { $0.pitch = v } }
+                    .help("The laser can only place lines in steps of 0.0024 mm, so this is rounded to the nearest one.")
+                HStack {
+                    Text("Pulse")
+                    Spacer()
+                    Picker("Pulse", selection: Binding { r.ns } set: { ns in
+                        model.setSilver { $0.ns = ns; $0.khz = min($0.khz, Pulse.all.first { $0.ns == ns }?.maxKHz ?? $0.khz) }
+                    }) {
+                        ForEach(Pulse.all) { Text("\($0.ns) ns").tag($0.ns) }
+                    }
+                    .labelsHidden().fixedSize()
                 }
-                .labelsHidden().fixedSize()
+                NumberField(name: "Frequency", unit: "kHz", value: r.khz, typed: 1...most) { v in model.setSilver { $0.khz = v } }
             }
-            NumberField(name: "Frequency", unit: "kHz", value: r.khz, typed: 1...most) { v in model.setSilver { $0.khz = v } }
+            .disabled(model.silver == nil)
         }
     }
 

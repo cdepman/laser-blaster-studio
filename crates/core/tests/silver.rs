@@ -65,7 +65,7 @@ fn art_is_filled_with_even_lines_and_covers_the_same_place() {
         let wide = silver::rows(r, false).unwrap();
         assert_eq!((wide.pitch / STEP).round() as usize, want);
         let coarse = plan(&p, CARD, wide, Tone::Solid, Mark::Dark, 0.05).unwrap();
-        let fine = fill(&coarse, r);
+        let fine = fill(&coarse, &r, &r).unwrap();
         assert_eq!((fine.layers.len(), fine.layers[0].runs.len()), (1, coarse.layers[0].runs.len() * want / n));
         let h = heights(&fine.layers[0]);
         assert!(h.len() == fine.layers[0].runs.len() && h.windows(2).all(|w| (w[0] - w[1]) as usize == n), "{n}");
@@ -75,4 +75,45 @@ fn art_is_filled_with_even_lines_and_covers_the_same_place() {
     }
     let r = test_cells()[0].recipe;
     assert!(silver::rows(Recipe { pitch: 0.001, ..r }, false).is_err() && silver::rows(Recipe { power: 130.0, ..r }, true).is_err());
+}
+
+#[test]
+fn slanted_greys_are_refused_and_not_flattened() {
+    let art = |tone: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="53.98mm" height="85.6mm" viewBox="0 0 53.98 85.6"><rect x="5" y="5" width="6" height="6"/><rect x="20" y="30" width="10" height="10" fill="{tone}"/></svg>"#);
+    let r = test_cells()[2].recipe;
+    let plan = |tone: &str, style| {
+        let page = Page::new(&art(tone), None, &Fonts::system()).unwrap();
+        let parts = Parts::new(&page, CARD, Mark::Dark, style).unwrap();
+        plan_parts(&page, &parts, CARD, silver::rows(r, false).unwrap(), silver::rows(r, true).unwrap(), Mark::Dark, 0.05).unwrap()
+    };
+    for style in [Style::Mixed, Style::Shapes] {
+        for tone in ["#808080", "#c0c0c0"] {
+            let job = plan(tone, style);
+            assert!(job.layers.iter().any(|l| l.runs.iter().any(|(a, b)| a.1 != b.1)));
+            assert!(fill(&job, &r, &r).unwrap_err().to_string().contains("greys"));
+        }
+        assert!(fill(&plan("#000", style), &r, &r).is_ok());
+    }
+    // What the picture shows and what is drawn have to be the same thing.
+    let job = plan("#000", Style::Mixed);
+    let fine = fill(&job, &r, &r).unwrap();
+    let changes: [fn(&mut Job); 3] = [
+        |j| { let l = j.layers[0].clone(); j.layers.push(l) },
+        |j| { let more = j.layers[0].runs.clone(); j.layers[0].runs.extend(more) },
+        |j| j.layers[0].runs.iter_mut().for_each(|r| { r.0 .0 += 0.2; r.1 .0 += 0.2 }),
+    ];
+    for change in changes {
+        let mut other = fine.clone();
+        change(&mut other);
+        assert!(agree(&job, &other).is_err());
+    }
+}
+
+#[test]
+fn art_to_the_edge_stays_on_the_card() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="53.98mm" height="85.6mm" viewBox="0 0 53.98 85.6"><rect width="53.98" height="85.6"/></svg>"#;
+    let r = test_cells()[0].recipe;
+    let job = plan(&Page::new(svg, None, &Fonts::system()).unwrap(), CARD, silver::rows(r, false).unwrap(), Tone::Solid, Mark::Dark, 0.05).unwrap();
+    let fine = fill(&job, &r, &r).unwrap();
+    assert!(fine.layers[0].runs.iter().all(|(a, b)| a.1.abs() <= 42.8 && a.0.abs() <= 26.99 && b.0.abs() <= 26.99));
 }
