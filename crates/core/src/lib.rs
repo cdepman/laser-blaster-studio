@@ -4,13 +4,17 @@
 //! `theta` runs around it. This crate has no way to reach the laser.
 
 pub mod art;
+pub mod burn;
 pub mod check;
+pub mod contour;
 pub mod flat;
 pub mod mesh;
+pub mod overlay;
 pub mod plan;
 pub mod preview;
 pub mod profile;
 pub mod scan;
+pub mod silver;
 pub mod sim;
 pub mod wrap;
 

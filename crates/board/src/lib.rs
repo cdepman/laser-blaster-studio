@@ -104,6 +104,8 @@ pub(crate) trait Link {
 struct Usb {
     tx: nusb::Endpoint<Bulk, Out>,
     rx: nusb::Endpoint<Bulk, In>,
+    /// A reply did not come in time and may still turn up.
+    behind: bool,
 }
 
 const WAIT: Duration = Duration::from_millis(500);
@@ -121,11 +123,22 @@ fn open() -> Result<(Found, Usb), String> {
     let port = dev.claim_interface(0).wait().map_err(|e| format!("could not claim the board: {e}. {busy}"))?;
     let tx = port.endpoint(TO_BOARD).map_err(|e| format!("unexpected USB layout: {e}"))?;
     let rx = port.endpoint(FROM_BOARD).map_err(|e| format!("unexpected USB layout: {e}"))?;
-    Ok((describe(info), Usb { tx, rx }))
+    Ok((describe(info), Usb { tx, rx, behind: false }))
 }
 
 impl Link for Usb {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.behind {
+            // Throw late replies away, or each would be taken for the answer to the next command.
+            for _ in 0..16 {
+                let room = self.rx.max_packet_size();
+                let late = self.rx.transfer_blocking(nusb::transfer::Buffer::new(room), Duration::from_millis(20));
+                if late.status.is_err() {
+                    break;
+                }
+            }
+            self.behind = false;
+        }
         let done = self.tx.transfer_blocking(bytes.to_vec().into(), WAIT);
         done.status.map_err(|e| format!("send failed: {e}"))?;
         if done.actual_len != bytes.len() {
@@ -137,6 +150,7 @@ impl Link for Usb {
     fn receive(&mut self) -> Result<[u16; 4], String> {
         let room = self.rx.max_packet_size();
         let got = self.rx.transfer_blocking(nusb::transfer::Buffer::new(room), WAIT);
+        self.behind = got.status.is_err();
         got.status.map_err(|e| format!("no reply: {e}"))?;
         decode(&got.buffer)
     }

@@ -41,14 +41,14 @@ Machine
 
 Flat stock (for 'flat', 'grid', 'fire' and 'red area')
   --on color-card        brass, color-card (marks the light parts) or silver-card (the dark parts)
-  --area 53.34x83.82     Width x height in mm. By default a card, turned to suit the art; on brass, the SVG's own size
+  --area 53.98x85.6     Width x height in mm. By default a card, turned to suit the art; on brass, the SVG's own size
   --only B2              One square of the grid
   --tone dots            dots turns greys into fine dots; solid is all or nothing
   --mark light           light or dark: which part of the artwork the laser marks
   --speed --power --khz --ns --pitch --passes --turn --clean-every    Override the settings
   --spot                 Width of one laser line, mm (0.065 on color cards, otherwise 0.05)
   --scale-red 416.1      Mirror units per mm, the same as for the red light
-  --lens file.cor        Lens correction file. Without this, jcz150.cor is used if it is in this folder
+  --lens file.cor        Lens correction file; 'fire' needs one. jcz150.cor is used if it is in this folder
   --on-delay 100  --off-delay 100   Beam switching delays, microseconds
 
 Red light (Ctrl-C stops it; the engraving beam stays off)
@@ -324,12 +324,12 @@ fn plan_job(a: &Args) -> Result<()> {
     Ok(())
 }
 
-/// `--area 53.34x83.82`
+/// `--area 53.98x85.6`
 fn area(a: &Args) -> Result<Option<(f64, f64)>> {
     let Some(t) = a.opt.get("area") else { return Ok(None) };
     match t.split_once('x').map(|(w, h)| (w.trim().parse::<f64>(), h.trim().parse::<f64>())) {
         Some((Ok(w), Ok(h))) if w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() => Ok(Some((w, h))),
-        _ => Err(format!("--area {t}: use width x height in mm, like 53.34x83.82").into()),
+        _ => Err(format!("--area {t}: use width x height in mm, like 53.98x85.6").into()),
     }
 }
 
@@ -380,9 +380,16 @@ fn flat_job(a: &Args, word: usize) -> Result<()> {
         Some("light") => flat::Mark::Light,
         Some(x) => return Err(format!("--mark {x}: use dark or light").into()),
     };
-    let page = flat::Page::new(&text, Path::new(file).parent(), &flat::Fonts::system())?;
+    let area = area(a)?;
+    let mut page = flat::Page::new(&text, Path::new(file).parent(), &flat::Fonts::system())?;
+    if area.is_none() && m.name != "brass" {
+        page = page.crop_to_card();
+    }
+    if page.cropped() {
+        println!("Note: this file shows a card on a page, so only the card is used. Give --area to use the whole page");
+    }
     let own = page.size();
-    let size = area(a)?.unwrap_or(if m.name == "brass" {
+    let size = area.unwrap_or(if m.name == "brass" {
         own
     } else if own.0 > own.1 {
         (flat::CARD.1, flat::CARD.0)
@@ -394,7 +401,7 @@ fn flat_job(a: &Args, word: usize) -> Result<()> {
     println!("{:.2} x {:.2} mm on {}, {}", size.0, size.1, m.name, describe(&recipe));
     let fill = (size.0 / own.0) / (size.1 / own.1);
     if (fill - 1.0).abs() > 0.005 {
-        let k = (size.0 / own.0).min(size.1 / own.1);
+        let k = flat::fit(own, size);
         println!("  The artwork has another shape, so it is centred at {:.2} x {:.2} mm with bare edges", own.0 * k, own.1 * k);
     }
     finish(a, &job, &m, spot, word == 1)
@@ -467,6 +474,9 @@ fn finish(a: &Args, job: &flat::Job, m: &flat::Material, spot: f64, fire: bool) 
     }
     if !fire {
         return Ok(());
+    }
+    if s.lens.is_none() {
+        return Err(format!("engraving needs the lens file, or marks land in the wrong place; put {LENS_FILE} in this folder or use --lens file.cor").into());
     }
 
     if !std::io::stdin().is_terminal() {
@@ -545,9 +555,9 @@ fn red(a: &Args) -> Result<()> {
         }
         Some("area") => {
             let (w, h) = area(a)?.unwrap_or(flat::CARD);
-            println!("A rectangle {w} mm wide and {h} mm away from you, around the lens centre.");
-            let (x, y) = (w / 2.0, h / 2.0);
-            vec![vec![(-x, -y), (x, -y), (x, y), (-x, y), (-x, -y)]]
+            let kind = if flat::corner((w, h)) > 0.0 { "card" } else { "rectangle" };
+            println!("A {kind} {w} mm wide and {h} mm away from you, around the lens centre.");
+            vec![flat::outline((w, h))]
         }
         _ => {
             let p = object(a)?;

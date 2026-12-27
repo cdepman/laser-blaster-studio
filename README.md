@@ -2,8 +2,8 @@
 
 Design, place and engrave artwork on flat stock and turned objects with a ComMarker B6 MOPA.
 macOS only for now. This is the core: geometry, planning, simulation and a
-board check, red light tracing, and engraving on flat stock. The Mac interface comes
-next. Only `lightbeam fire` uses the engraving beam.
+board check, red light tracing, and engraving on flat stock, with a Mac app for cards in
+`app/`. Only the app's Hold to engrave button and `lightbeam fire` use the engraving beam.
 
 ## Build
 
@@ -61,6 +61,14 @@ SwiftUI, in `app/`. It links the Rust engine directly (`crates/engine`, header i
 button for 1.5 seconds: there is no command, key or menu for it. Run it or the terminal
 commands, not both at once.
 
+Text (T, or "Add text") goes over a design without changing its file. It is kept for each design in
+Application Support, is always engraved as filled shapes, and is planned again after every change.
+"Export SVG with Text" writes a new file with the letters as outlines.
+
+Sounds say what the laser is doing (Settings, Command-comma). The start and the finish are two
+recordings in `app/Resources/Sounds`, and the rest are made by `tools/make_sounds.py`. Your own
+files for the start and the finish are kept in Application Support.
+
 ## Layout
 
 - `app`: the Mac app.
@@ -72,7 +80,7 @@ commands, not both at once.
 
 ## Flat stock
 
-    lightbeam flat samples/night-tide-card.svg --out card.png    plan and preview a 53.34 x 83.82 mm card
+    lightbeam flat samples/night-tide-card.svg --out card.png    plan and preview a 53.98 x 85.6 mm card
     lightbeam flat art.svg --on brass --area 40x40 --out x.png   plan for brass sheet
     lightbeam grid --on brass --out grid.png                     test squares: pulse across, passes down
     lightbeam red area --area 64x61                              trace that outline with the red light

@@ -4,7 +4,7 @@ import PackageDescription
 // Build with app/build.sh, which makes the Rust engine first.
 let package = Package(
     name: "LightBeamStudio",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("15.0")],
     targets: [
         .target(name: "CLightBeam"),
         .executableTarget(

@@ -20,7 +20,26 @@ struct LightBeamApp: App {
                 Button("Add Design…") { Files.open(into: model) }
                     .keyboardShortcut("o")
                     .disabled(model.phase.isBusy)
+                Button("New Text Card") { if model.newCard() { model.addText() } }
+                    .keyboardShortcut("n")
+                    .disabled(model.phase.isBusy)
+                Button("New Wide Text Card") { if model.newCard(wide: true) { model.addText() } }
+                    .disabled(model.phase.isBusy)
                 Button("Save Blank Card Template…") { Files.saveTemplate() }
+                Divider()
+                Button("Export SVG with Text…") { Files.export(model) }
+                    .keyboardShortcut("e")
+                    .disabled(model.openTexts.isEmpty || model.phase.isBusy)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                // A field that is being typed in goes first. It has its own steps.
+                Button("Undo") { if !Files.inField({ $0.undo() }) { model.undoText() } }.keyboardShortcut("z").disabled(model.phase.isBusy)
+                Button("Redo") { if !Files.inField({ $0.redo() }) { model.redoText() } }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(model.phase.isBusy)
+            }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Add Text") { model.addText() }.disabled(!model.canWrite)
+                Button("Duplicate Text") { model.duplicateText() }.keyboardShortcut("d").disabled(model.text == nil || model.phase.isBusy)
             }
             CommandGroup(before: .toolbar) {
                 Button("Fit Card in Window") { actualSize = false }.keyboardShortcut("0")
@@ -29,9 +48,14 @@ struct LightBeamApp: App {
             }
             CommandMenu("Laser") {
                 Button("Trace Outline") { model.trace() }.keyboardShortcut("t").disabled(!model.canTrace)
+                Picker("Trace Around", selection: Binding { model.around } set: { model.show($0) }) {
+                    ForEach(Around.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+                .disabled(!model.phase.isTracing || !model.hasOutline)
                 Button("Stop") { model.stop() }.keyboardShortcut(".").disabled(!model.phase.isBusy)
             }
         }
+        Settings { SoundSettings(sounds: model.sounds, busy: model.phase.isBusy) }
     }
 }
 
@@ -65,6 +89,32 @@ enum Files {
         p.allowedContentTypes = Artwork.types.compactMap { UTType(filenameExtension: $0) }
         p.prompt = "Add"
         if p.runModal() == .OK { model.add(p.urls) }
+    }
+
+    /// Undo or redo in the field with the caret. False if there is none.
+    static func inField(_ f: (UndoManager) -> Void) -> Bool {
+        guard let t = NSApp.keyWindow?.firstResponder as? NSTextView, t.isFieldEditor else { return false }
+        if let u = t.undoManager { f(u) }
+        return true
+    }
+
+    /// The design with its text, as another file. Never the design's own: it would then have its text twice.
+    static func export(_ model: Model) {
+        guard let d = model.design else { return }
+        model.finishWriting()
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.svg]
+        p.nameFieldStringValue = d.name + " with text.svg"
+        guard p.runModal() == .OK, let to = p.url else { return }
+        do {
+            if to.standardizedFileURL.path.lowercased() == d.file.path.lowercased() {
+                throw EngineError("Choose another name. This file is the design itself, which would then have its text twice.")
+            }
+            try Data(model.svgWithText().utf8).write(to: to, options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([to])
+        } catch {
+            NSAlert(error: error).runModal()
+        }
     }
 
     static func saveTemplate() {

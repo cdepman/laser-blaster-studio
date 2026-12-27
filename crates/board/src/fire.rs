@@ -49,6 +49,7 @@ impl Default for Settings {
 /// Commands the board acts on at once and answers.
 const VERSION: [u16; 5] = [0x07, 0, 0, 0, 0];
 const LASER_OFF: [u16; 5] = [0x02, 0, 0, 0, 0];
+const LASER_SIGNAL_OFF: [u16; 5] = [0x0E, 0, 0, 0, 0];
 const LASER_ON: [u16; 5] = [0x04, 0, 0, 0, 0];
 const AMPLIFIER_OFF: [u16; 5] = [0x33, 0, 0, 0, 0];
 const AMPLIFIER_ON: [u16; 5] = [0x33, 1, 0, 0, 0];
@@ -59,11 +60,16 @@ const LIST_RESET: [u16; 5] = [0x12, 0, 0, 0, 0];
 const LIST_CLOSE: [u16; 5] = [0x19, 0, 0, 0, 0];
 const LIST_STOP: [u16; 5] = [0x1F, 0, 0, 0, 0];
 
-const SET_UP: [[u16; 5]; 14] = [
+/// Before the lens table is loaded, with the laser disabled.
+const CLEAR: [[u16; 5]; 5] = [
     AMPLIFIER_OFF,
+    LASER_OFF,
     PORTS_OFF,
     [0x40, 0, 0, 0, 0],            // reset
     [0x15, 0, 0, 0, 0],            // no lens correction table
+];
+
+const SET_UP: [[u16; 5]; 10] = [
     LASER_ON,                      // accept laser commands; nothing fires without the amplifier
     [0x16, 0, 0, 0, 0],            // control mode
     [0x1B, 1, 0, 0, 0],            // fiber laser
@@ -76,7 +82,14 @@ const SET_UP: [[u16; 5]; 14] = [
     LIST_RESET,
 ];
 
-const SHUT_DOWN: [[u16; 5]; 5] = [LIST_STOP, AMPLIFIER_OFF, LASER_OFF, LIST_RESET, PORTS_OFF];
+const SHUT_DOWN: [[u16; 5]; 6] = [LIST_STOP, AMPLIFIER_OFF, LASER_OFF, LASER_SIGNAL_OFF, LIST_RESET, PORTS_OFF];
+
+/// The highest pulse rate the laser takes at each pulse length, in kHz. From JPT's manual, and
+/// the same as the planner's table. Checked here too, as the last step before the laser.
+pub const MOST_KHZ: [(u16, f64); 16] = [
+    (2, 4000.0), (4, 4000.0), (6, 4000.0), (9, 4000.0), (13, 3000.0), (20, 3000.0), (30, 3000.0), (45, 2000.0),
+    (60, 2000.0), (80, 2000.0), (100, 1000.0), (150, 1000.0), (200, 1000.0), (250, 900.0), (350, 600.0), (500, 500.0),
+];
 
 /// Commands that run in order from the board's own memory.
 const END: [u16; 5] = [0x8002, 0, 0, 0, 0];
@@ -125,8 +138,7 @@ fn batches(steps: &[Step], s: &Settings) -> Result<Vec<Batch>, String> {
         let ok = (10.0..=8000.0).contains(&step.speed)
             && (step.power * 40.95).round() >= 1.0 // The board's smallest power.
             && step.power <= 100.0
-            && (1.0..=4000.0).contains(&step.khz)
-            && (2..=500).contains(&step.ns);
+            && MOST_KHZ.iter().any(|&(ns, most)| ns == step.ns && (1.0..=most).contains(&step.khz));
         if !ok {
             return Err(format!("settings out of range: {} mm/s, {}%, {} kHz, {} ns", step.speed, step.power, step.khz, step.ns));
         }
@@ -180,7 +192,7 @@ fn batches(steps: &[Step], s: &Settings) -> Result<Vec<Batch>, String> {
                 batch.add([0x8005, to.0, to.1, 0, d], d as f64 / s.units_per_mm / step.speed);
                 from = to;
             }
-            batch.seconds += s.off_delay as f64 * 1e-6;
+            batch.seconds += (s.on_delay + s.off_delay) as f64 * 1e-6;
             at = Some(b);
         }
     }
@@ -201,18 +213,21 @@ pub fn seconds(steps: &[Step], s: &Settings) -> Result<f64, String> {
 pub fn engrave(steps: &[Step], s: &Settings, stop: impl Fn() -> bool, progress: impl FnMut(f64, f64)) -> Result<f64, String> {
     let job = batches(steps, s)?; // Refuse a bad job before touching the board.
     let (_, link) = crate::open()?;
-    Beam { link, started: false }.run(&job, s.lens.as_ref(), stop, progress)
+    Beam { link, started: false, rest: Duration::from_millis(100) }.run(&job, s.lens.as_ref(), stop, progress)
 }
 
 struct Beam<L: Link> {
     link: L,
     /// The board is ours to stop: set once it was found idle, cleared once it is off.
     started: bool,
+    /// How long the board must be idle before a batch counts as finished, so a slow start or a
+    /// gap between lists doesn't.
+    rest: Duration,
 }
 
 impl<L: Link> Drop for Beam<L> {
     fn drop(&mut self) {
-        // Reached only if the shutdown did not finish, or after a panic.
+        // Reached only if the board answers but will not stop, or after a panic.
         if self.started {
             for c in SHUT_DOWN {
                 let _ = self.now(c);
@@ -244,11 +259,17 @@ impl<L: Link> Beam<L> {
     fn draw(&mut self, job: &[Batch], lens: Option<&Lens>, stop: impl Fn() -> bool, mut progress: impl FnMut(f64, f64)) -> Result<f64, String> {
         const STOPPED: &str = "stopped before the end";
         const EARLY: &str = "the board stopped in the middle of the job";
-        for c in SET_UP {
+        for c in CLEAR {
             self.now(c)?;
         }
         if let Some(lens) = lens {
             load_lens(&mut self.link, lens)?;
+        }
+        if stop() {
+            return Err(STOPPED.into());
+        }
+        for c in SET_UP {
+            self.now(c)?;
         }
         std::thread::sleep(Duration::from_millis(50));
         if stop() {
@@ -275,6 +296,9 @@ impl<L: Link> Beam<L> {
                         return Err(EARLY.into());
                     }
                     seen_busy |= status & BUSY != 0;
+                    if seen_busy {
+                        progress(start.elapsed().as_secs_f64(), total);
+                    }
                     if status & READY != 0 {
                         break;
                     }
@@ -294,19 +318,25 @@ impl<L: Link> Beam<L> {
                     running = true;
                 }
             }
-            let (sent, mut idle) = (Instant::now(), 0);
-            // Idle a few times running, so not just a gap between lists.
-            while idle < 4 {
+            let sent = Instant::now();
+            let (mut idle, mut last_busy) = (0, sent);
+            while idle < 4 || last_busy.elapsed() < self.rest {
                 if stop() {
                     return Err(STOPPED.into());
                 }
                 let busy = self.now(VERSION)? & BUSY != 0;
                 seen_busy |= busy;
                 idle = if busy { 0 } else { idle + 1 };
+                if busy {
+                    last_busy = Instant::now();
+                }
                 if sent.elapsed().as_secs_f64() > batch.seconds * 4.0 + 10.0 {
                     return Err("the board took far longer than expected".into());
                 }
-                progress(start.elapsed().as_secs_f64(), total);
+                // Only a board that was seen at work counts as started.
+                if seen_busy {
+                    progress(start.elapsed().as_secs_f64(), total);
+                }
                 std::thread::sleep(Duration::from_millis(3));
             }
             // Work this long can't come and go between two looks.
@@ -320,16 +350,25 @@ impl<L: Link> Beam<L> {
     /// Switch everything off, with every command acknowledged, and wait for the board to stop.
     fn shut_down(&mut self) -> Result<(), String> {
         // Try every command even if one fails: any of the first three stops the beam.
-        let failed = SHUT_DOWN.map(|c| self.now(c)).into_iter().find_map(|r| r.err());
-        if let Some(e) = failed {
+        let mut failed: Vec<_> = SHUT_DOWN.into_iter().filter_map(|c| self.now(c).err().map(|e| (c, e))).collect();
+        // One lost message is worth a second try. If none got through, the person has to know now.
+        if failed.len() < SHUT_DOWN.len() {
+            failed.retain_mut(|(c, e)| self.now(*c).map_err(|again| *e = again).is_err());
+        }
+        if let Some((_, e)) = failed.pop() {
+            self.started = false; // Both tries are used up, so don't repeat them before the warning.
             return Err(e);
         }
-        let start = Instant::now();
-        while self.now(VERSION)? & BUSY != 0 {
+        let (start, mut idle) = (Instant::now(), 0);
+        // More than once, in case a late reply from before the stop is still on its way.
+        while idle < 3 {
+            // Every command got through once, and a lost board won't take them again. The warning can't wait.
+            let status = self.now(VERSION).inspect_err(|_| self.started = false)?;
+            idle = if status & BUSY == 0 { idle + 1 } else { 0 };
             if start.elapsed() > Duration::from_secs(2) {
                 return Err("the board is still busy after the stop command".into());
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(5));
         }
         self.started = false;
         Ok(())
@@ -366,6 +405,8 @@ mod tests {
         stuck: bool,
         sent: usize,
         lens: usize,
+        /// Unplugged after this many messages.
+        gone_after: Option<usize>,
     }
 
     impl Fake {
@@ -399,6 +440,9 @@ mod tests {
         fn send(&mut self, b: &[u8]) -> Result<(), String> {
             let mut f = self.borrow_mut();
             f.sent += 1;
+            if f.gone_after.is_some_and(|n| f.sent > n) {
+                return Err("unplugged".into());
+            }
             if f.fail_after == Some(f.sent) {
                 return Err("glitch".into());
             }
@@ -412,7 +456,7 @@ mod tests {
             }
             let w = cmds[0];
             if w[0] == 0x10 {
-                assert!(!f.amplifier, "lens table loaded with the amplifier on");
+                assert!(!f.amplifier && !f.enabled, "lens table loaded with the laser enabled");
                 f.lens += 1; // The board does not answer these.
                 return Ok(());
             }
@@ -444,7 +488,7 @@ mod tests {
                         }
                     }
                 }
-                0x15..=0x1D | 0x2E | 0x40 => {}
+                0x0E | 0x15..=0x1D | 0x2E | 0x40 => {}
                 op => panic!("command {op:#x} is not expected"),
             }
             let busy = if f.running { BUSY } else { 0 };
@@ -472,7 +516,7 @@ mod tests {
             left.get() == 0
         };
         let job = batches(&steps(), &Settings::default()).unwrap();
-        let r = Beam { link: f.clone(), started: false }.run(&job, Some(&crate::lens::tests::sample()), stop, |_, _| {});
+        let r = Beam { link: f.clone(), started: false, rest: Duration::ZERO }.run(&job, Some(&crate::lens::tests::sample()), stop, |_, _| {});
         (f, r)
     }
 
@@ -517,7 +561,9 @@ mod tests {
         // Every early and late message, and a few from the middle of the lens table.
         for n in (2..40).chain((40..total - 200).step_by(400)).chain(total - 200..total) {
             let (f, r) = go(Fake { fail_after: Some(n), ..Default::default() }, usize::MAX);
-            assert!(r.is_err() && f.borrow().dark(), "message {n} lost");
+            // One lost while shutting down is sent again, so the finished job still counts.
+            let closing = n > total - SHUT_DOWN.len() - 3;
+            assert!((r.is_err() || closing) && f.borrow().dark(), "message {n} lost");
         }
     }
 
@@ -533,7 +579,7 @@ mod tests {
         let line = |i: usize| ((0.0, i as f64 * 0.05), (1.0, i as f64 * 0.05));
         let job = [Step { speed: 1000.0, power: 30.0, khz: 60.0, ns: 100, runs: (0..1000).map(line).collect() }];
         let f = Rc::new(RefCell::new(Fake { quits_after: Some(10), ..Default::default() }));
-        let r = Beam { link: f.clone(), started: false }.run(&batches(&job, &Settings::default()).unwrap(), None, || false, |_, _| {});
+        let r = Beam { link: f.clone(), started: false, rest: Duration::ZERO }.run(&batches(&job, &Settings::default()).unwrap(), None, || false, |_, _| {});
         assert!(r.unwrap_err().contains("in the middle") && f.borrow().dark());
         assert!(f.borrow().burned.len() < 200);
         let (f, r) = go(Fake { asleep: true, ..Default::default() }, usize::MAX);
@@ -558,6 +604,31 @@ mod tests {
     }
 
     #[test]
+    fn when_the_cable_goes_the_warning_does_not_wait_for_a_second_try() {
+        let (f, r) = go(Fake { gone_after: Some(4250), ..Default::default() }, usize::MAX);
+        assert!(r.unwrap_err().contains("MAY STILL BE ON"));
+        // The message that failed, then each shutdown command once.
+        assert_eq!(f.borrow().sent, 4250 + 1 + SHUT_DOWN.len());
+        // Unplugged after the shutdown commands, while waiting for the board to stop.
+        let total = go(Fake::default(), usize::MAX).0.borrow().sent;
+        let (f, r) = go(Fake { gone_after: Some(total - 2), ..Default::default() }, usize::MAX);
+        assert!(r.unwrap_err().contains("MAY STILL BE ON"));
+        assert_eq!(f.borrow().sent, total - 1);
+    }
+
+    #[test]
+    fn progress_is_only_reported_once_the_board_was_seen_at_work() {
+        let count = |f: Fake| {
+            let n = Cell::new(0);
+            let job = batches(&steps(), &Settings::default()).unwrap();
+            let _ = Beam { link: Rc::new(RefCell::new(f)), started: false, rest: Duration::ZERO }.run(&job, None, || false, |_, _| n.set(n.get() + 1));
+            n.get()
+        };
+        assert_eq!(count(Fake { asleep: true, ..Default::default() }), 0);
+        assert!(count(Fake::default()) > 0);
+    }
+
+    #[test]
     fn another_job_is_left_alone() {
         let (f, r) = go(Fake { running: true, stuck: true, ..Default::default() }, usize::MAX);
         assert!(r.unwrap_err().contains("another job"));
@@ -573,6 +644,8 @@ mod tests {
             batches(&t, &s).err().unwrap()
         };
         assert!(with(|t| t.power = 101.0).contains("out of range"));
+        assert!(with(|t| (t.ns, t.khz) = (500, 600.0)).contains("out of range"));
+        assert!(with(|t| t.ns = 101).contains("out of range"));
         assert!(with(|t| t.power = 0.01).contains("out of range"));
         assert!(with(|t| t.speed = f64::NAN).contains("out of range"));
         assert!(with(|t| t.runs.push(((0.0, 0.0), (90.0, 0.0)))).contains("outside the lens field"));

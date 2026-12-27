@@ -31,7 +31,8 @@ struct Artwork {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
               let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         else { throw EngineError("This picture can't be read. It may be damaged, or have been moved or deleted.") }
-        let (w, h) = image.width > image.height ? (83.82, 53.34) : (53.34, 83.82)
+        let card = Engine.card
+        let (w, h) = image.width > image.height ? (card.height, card.width) : (card.width, card.height)
         return Data("""
         <svg xmlns="http://www.w3.org/2000/svg" width="\(w)mm" height="\(h)mm" viewBox="0 0 \(w) \(h)">\
         <image width="\(w)" height="\(h)" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,\(png.base64EncodedString())"/></svg>

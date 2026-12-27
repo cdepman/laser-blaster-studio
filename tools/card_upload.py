@@ -43,8 +43,8 @@ button{font:inherit;padding:8px 16px;border:0;border-radius:6px;background:#1257
 <select id="finish"><option value="solid">Solid art and text</option><option value="shaded">Shading and photos</option></select></div>
 <label class="f" for="mark">Engrave</label>
 <select id="mark"><option value="">Usual for this card</option><option value="light">The light parts of my artwork</option><option value="dark">The dark parts of my artwork</option></select>
-<label class="f" for="area">Size in mm (blank for 53.34 x 83.82, or the artwork's own size on brass)</label>
-<input id="area" type="text" placeholder="53.34x83.82">
+<label class="f" for="area">Size in mm (blank for 53.98 x 85.6, or the artwork's own size on brass)</label>
+<input id="area" type="text" placeholder="53.98x85.6">
 <h2>Design tips</h2>
 <ul><li>Black or colored cards: white art on black. White is engraved.</li>
 <li>Silver cards and brass: black art on white. Black is engraved.</li>
@@ -137,7 +137,7 @@ def wrap(data, kind):
     move = {1: (1, 0, 0, 1, 0, 0), 2: (-1, 0, 0, 1, w, 0), 3: (-1, 0, 0, -1, w, h), 4: (1, 0, 0, -1, 0, h),
             5: (0, 1, 1, 0, 0, 0), 6: (0, 1, -1, 0, h, 0), 7: (0, -1, -1, 0, h, w), 8: (0, -1, 1, 0, 0, w)}[way]
     up = (h, w) if way > 4 else (w, h)
-    x, y = (83.82, 53.34) if up[0] > up[1] else (53.34, 83.82)
+    x, y = (85.6, 53.98) if up[0] > up[1] else (53.98, 85.6)
     return (f'<svg xmlns="{SVG}" xmlns:xlink="{XLINK}" width="{x}mm" height="{y}mm" viewBox="0 0 {x} {y}">'
             f'<svg width="{x}" height="{y}" viewBox="0 0 {up[0]} {up[1]}" preserveAspectRatio="xMidYMid slice">'
             f'<image width="{w}" height="{h}" transform="matrix({" ".join(map(str, move))})" '
@@ -240,7 +240,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             if on not in MATERIALS or mark not in (None, "light", "dark") or finish not in FINISHES:
                 raise ValueError("Unknown card, finish or engrave setting.")
             if area and not re.fullmatch(r"[0-9]+(\.[0-9]+)?x[0-9]+(\.[0-9]+)?", area):
-                raise ValueError("Write the size like 53.34x83.82.")
+                raise ValueError("Write the size like 53.98x85.6.")
             options = ["--on", on] + (FINISHES[finish] if on == "color-card" else [])
             options += (["--mark", mark] if mark else []) + (["--area", area] if area else [])
             svg, linked = to_svg(data)

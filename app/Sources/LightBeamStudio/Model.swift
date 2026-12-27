@@ -5,11 +5,36 @@ struct Design: Identifiable, Codable, Equatable {
     var id = UUID()
     var file: URL
     var metal: Metal = .black
-    var finish: Finish = .solid
+    var style = Style.automatic
     var invert = false
     /// Set when this design's settings were changed from the saved ones.
-    var custom: Recipe?
+    var solid: Recipe?
+    var photo: Recipe?
+    /// On silver it is always the dark parts, and what was chosen for colored cards is kept.
+    var marksDark: Bool { metal == .silver || invert }
     var name: String { file.deletingPathExtension().lastPathComponent }
+
+    subscript(f: Finish) -> Recipe? {
+        get { f == .solid ? solid : photo }
+        set { if f == .solid { solid = newValue } else { photo = newValue } }
+    }
+}
+
+extension Design {
+    private enum Old: String, CodingKey { case finish, custom }
+
+    /// Also reads designs saved when each was either all solid or all photo.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), old = try decoder.container(keyedBy: Old.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        file = try c.decode(URL.self, forKey: .file)
+        metal = try c.decode(Metal.self, forKey: .metal)
+        invert = try c.decode(Bool.self, forKey: .invert)
+        style = try c.decodeIfPresent(Style.self, forKey: .style) ?? .automatic
+        solid = try c.decodeIfPresent(Recipe.self, forKey: .solid)
+        photo = try c.decodeIfPresent(Recipe.self, forKey: .photo)
+        if let f = try old.decodeIfPresent(Finish.self, forKey: .finish), let r = try old.decodeIfPresent(Recipe.self, forKey: .custom) { self[f] = r }
+    }
 }
 
 enum Phase: Equatable {
@@ -26,6 +51,7 @@ enum Phase: Equatable {
         default: false
         }
     }
+    var isTracing: Bool { if case .tracing = self { true } else { false } }
 }
 
 @MainActor
@@ -37,23 +63,37 @@ final class Model: ObservableObject {
         var solid: Recipe
         var photo: Recipe
         var testMetal: Metal
+        /// Set once a silver test card has given it.
+        var silver: Recipe?
+        var testsSilver: Bool?
     }
 
     /// Everything a plan depends on. A plan is current only while this still matches.
     private struct Key: Equatable {
         var file: URL?
         var changed: Date?
-        var recipe: Recipe?
-        var finish: Finish?
+        var solid: Recipe?
+        var photo: Recipe?
+        var style = Style.automatic
         var invert = false
         var metal: Metal
+        /// Only what is engraved: a box with nothing in it yet changes nothing.
+        var texts: [TextBox] = []
     }
 
     @Published var designs: [Design] = [] { didSet { save() } }
     @Published var solid = Recipe.solid { didSet { save() } }
     @Published var photo = Recipe.photo { didSet { save() } }
     @Published var testMetal = Metal.black { didSet { save() } }
-    @Published var choice: Choice? { didSet { if choice != oldValue { cell = nil; savedNote = ""; settle(); refresh() } } }
+    /// Settings for silver cards, all of them. Nil until a square is picked or a number is changed.
+    @Published private(set) var silver: Recipe? { didSet { save() } }
+    /// The test card is the one for silver.
+    @Published private(set) var testsSilver = false { didSet { save() } }
+    @Published var choice: Choice? {
+        // Typing ends on the design it began on.
+        willSet { if newValue != choice { select(nil) } }
+        didSet { if choice != oldValue { cell = nil; savedNote = ""; settle(); refresh() } }
+    }
     @Published var cell: String? { didSet { savedNote = "" } }
     @Published private(set) var savedNote = ""
     @Published private(set) var phase = Phase.ready
@@ -62,13 +102,62 @@ final class Model: ObservableObject {
     @Published private(set) var problem: String?
     /// Settings being typed that are not usable yet.
     @Published var unfinished: Set<String> = []
+    /// Settings still being typed. 9 and 99 count on the way to 999, so nothing is saved until the
+    /// field is left or something else is done. Each comes with the way back to its last finished number.
+    var typing: [String: () -> Void] = [:] { didSet { if typing.isEmpty, !oldValue.isEmpty { save(); history.close(); saveTexts() } } }
+    /// Goes up when a setting changes other than by its own field, so the fields show it afresh.
+    @Published private(set) var rewrites = 0
     @Published private(set) var thumbnails: [UUID: NSImage] = [:]
+    /// The settings each design used when it was last planned.
+    @Published private(set) var finishes: [UUID: [Finish]] = [:]
     @Published private(set) var connected = false
+    /// Files that couldn't be read, until the person has been told.
+    @Published var unreadable: [Unreadable] = []
+    struct Unreadable: Equatable {
+        /// Where the file is now.
+        let file: URL
+        /// The design whose text it was, or nil for the settings.
+        let design: String?
+        /// False when it is still in the way, so it must not be overwritten.
+        let moved: Bool
+    }
+    /// False when an unreadable settings file is still in the way: it must not be overwritten.
+    private(set) var canSave = true
 
+    /// The text on each design.
+    @Published private(set) var texts: [UUID: [TextBox]] = [:]
+    /// The text that is selected, and whether it is being typed in.
+    @Published var textID: UUID?
+    @Published var isWriting = false
+    /// A text is being dragged. Planning waits for the end of it.
+    @Published var isDragging = false
+    /// What the last plan said of each text.
+    @Published private(set) var facts: [UUID: TextFacts] = [:]
+    /// The design without its text, to show under text that is changing.
+    @Published private(set) var bare: NSImage?
+    /// The object the open design goes on, mm.
+    @Published var objectSize = Engine.card
+    /// The texts in the picture of the finished card.
+    private(set) var shownTexts: [TextBox] = []
+    private(set) var history = TextHistory()
+    private var bareKey: Key?
+    private var unsaved: Set<UUID> = [], blocked: Set<UUID> = []
+    private var saving: Task<Void, Never>?
+    private let store: TextStore
+
+    let sounds = Sounds()
+    /// What the red light goes around. Every trace starts with the artwork, if there is any.
+    @Published private(set) var around = Around.art
+    private var tracer: Tracer?
+    /// The open design can be read, and engraves nothing. The card it goes on can still be traced.
+    @Published private(set) var isEmpty = false
+    /// When the laser last reported that it is engraving.
+    private var heard = Date.distantPast
     private var jobKey: Key?
     private var wanted: Key?
     private var planning: Task<Void, Never>?
-    private var stopper: Stopper?
+    /// Stops what the laser is doing.
+    private var halt: (() -> Void)?
     private var stopAsked = false
     private var awake: NSObjectProtocol?
     private var loading = true
@@ -81,7 +170,9 @@ final class Model: ObservableObject {
     private static let settings = folder.appending(path: "settings.json")
 
     init() {
+        store = TextStore(folder: Self.folder.appending(path: "Text"))
         load()
+        for d in designs { loadTexts(d) }
         loading = false
         choice = designs.first.map { .design($0.id) }
         fillThumbnails()
@@ -98,26 +189,64 @@ final class Model: ObservableObject {
         return designs.first { $0.id == id }
     }
     var isTest: Bool { choice == .testCard }
-    var metal: Metal { isTest ? testMetal : design?.metal ?? .black }
-    var recipe: Recipe { design.map(recipe(of:)) ?? solid }
+    var metal: Metal { isTest ? (testsSilver ? .silver : testMetal) : design?.metal ?? .black }
+    var testCells: [TestCell] { testsSilver ? Engine.silverCells : Engine.testCells }
     func saved(_ f: Finish) -> Recipe { f == .solid ? solid : photo }
-    func recipe(of d: Design) -> Recipe { d.custom ?? saved(d.finish) }
+    func recipe(_ f: Finish, of d: Design) -> Recipe { d.metal == .silver ? silver ?? .silver : d[f] ?? saved(f) }
+    func finishes(of d: Design) -> [Finish] { finishes[d.id] ?? [Artwork.isPicture(d.file) ? .photo : .solid] }
 
     /// Change one design, or the open one.
     func edit(_ id: UUID? = nil, _ change: (inout Design) -> Void) {
         guard !phase.isBusy, let id = id ?? design?.id, let i = designs.firstIndex(where: { $0.id == id }) else { return }
         var d = designs[i]
         change(&d)
-        if d.custom == saved(d.finish) { d.custom = nil }
-        guard d != designs[i] else { return }
+        for f in Finish.allCases where d[f] == saved(f) { d[f] = nil }
+        let old = designs[i]
+        guard d != old else { return }
         designs[i] = d
         settle()
         refresh()
+        // Not for the settings: those come from the fields themselves.
+        if (d.style, d.invert) != (old.style, old.invert) { doneTyping() }
+    }
+
+    /// Anything but typing ends the typing, so what is shown gets saved.
+    private func doneTyping() {
+        guard unfinished.isEmpty, !typing.isEmpty else { return }
+        typing = [:]
+        rewrites += 1
     }
 
     func setMetal(_ m: Metal) {
         guard !phase.isBusy else { return }
-        if isTest { testMetal = m; settle(); refresh() } else { edit { $0.metal = m } }
+        if isTest { if !testsSilver, m != .silver { testMetal = m; settle(); refresh() } } else { edit { $0.metal = m } }
+        doneTyping()
+    }
+
+    /// Which test card is open: the one for colored cards, or the one for silver.
+    func testSilver(_ on: Bool) {
+        guard isTest, !phase.isBusy, on != testsSilver else { return }
+        testsSilver = on
+        cell = nil
+        settle()
+        refresh()
+    }
+
+    func setSilver(_ change: (inout Recipe) -> Void) {
+        guard !phase.isBusy else { return }
+        var r = silver ?? .silver
+        change(&r)
+        guard r != silver else { return }
+        silver = r
+        settle()
+        refresh()
+    }
+
+    /// Opens the test card for silver.
+    func openSilverTest() {
+        guard !phase.isBusy else { return }
+        choice = .testCard
+        testSilver(true)
     }
 
     @discardableResult
@@ -128,11 +257,13 @@ final class Model: ObservableObject {
             if let had = designs.first(where: { $0.file == u }) {
                 choice = .design(had.id)
             } else {
-                let d = Design(file: u, metal: design?.metal ?? .black, finish: Artwork.isPicture(u) ? .photo : .solid)
+                let d = Design(file: u, metal: design?.metal ?? .black)
                 designs.append(d)
+                loadTexts(d)
                 choice = .design(d.id)
             }
         }
+        doneTyping()
         return true
     }
 
@@ -140,26 +271,47 @@ final class Model: ObservableObject {
     func remove(_ id: UUID) {
         guard !phase.isBusy, let i = designs.firstIndex(where: { $0.id == id }) else { return }
         let wasOpen = choice == .design(id)
+        if wasOpen { select(nil) }
+        saveTexts(now: true)
+        (texts[id], history) = (nil, { var h = history; h.forget(id); return h }())
         designs.remove(at: i)
         thumbnails[id] = nil
+        finishes[id] = nil
         if wasOpen { choice = designs.isEmpty ? nil : .design(designs[min(i, designs.count - 1)].id) }
+        doneTyping()
     }
 
     // MARK: Saved settings
 
     func keepCell(for f: Finish) {
-        guard let c = Engine.testCells.first(where: { $0.name == cell }) else { return }
+        guard !testsSilver, let c = Engine.testCells.first(where: { $0.name == cell }) else { return }
         var r = c.recipe
-        // Solid art keeps its crossed second pass; the squares are drawn once.
-        if f == .solid { (r.passes, r.turn) = (solid.passes, solid.turn) }
+        // The solid half of each square is drawn twice, crossed, and the photo half once.
+        if f == .solid { (r.passes, r.turn) = (2, 90) }
         keep(r, for: f)
-        savedNote = "\(c.name) is now your setting for \(f == .solid ? "solid art" : "photos")."
+        savedNote = "\(c.name) is now your setting for \(f.name.lowercased())."
+        doneTyping()
     }
 
-    func keepCustom() {
-        guard let d = design, let r = d.custom else { return }
-        keep(r, for: d.finish)
-        edit { $0.custom = nil }
+    func keepSilverCell() {
+        guard testsSilver, let c = Engine.silverCells.first(where: { $0.name == cell }) else { return }
+        setSilver { $0 = c.recipe }
+        rewrites += 1
+        savedNote = "\(c.name) is now your setting for silver cards."
+        doneTyping()
+    }
+
+    func resetCustom(_ f: Finish) {
+        edit { $0[f] = nil }
+        rewrites += 1
+        doneTyping()
+    }
+
+    func keepCustom(_ f: Finish) {
+        guard let d = design, let r = d[f] else { return }
+        keep(r, for: f)
+        edit { $0[f] = nil }
+        doneTyping()
     }
 
     private func keep(_ r: Recipe, for f: Finish) {
@@ -167,27 +319,103 @@ final class Model: ObservableObject {
         refresh()
     }
 
+    // MARK: Text. The rest is in Writing.swift.
+
+    /// Every change to text comes through here, so none can miss the plan, the history or the file.
+    func change(burst: String? = nil, evenBusy: Bool = false, _ f: (inout [TextBox]) -> Void) {
+        guard evenBusy || !phase.isBusy, let id = design?.id else { return }
+        let old = texts[id] ?? []
+        var new = old
+        f(&new)
+        new = new.map(\.held)
+        guard new != old else { return }
+        texts[id] = new
+        // A drag is one step from its start to its end, however long it takes.
+        history.add(id, old, new, burst: isDragging ? "drag" : burst)
+        changed(id)
+    }
+
+    private func changed(_ id: UUID) {
+        unsaved.insert(id)
+        settle()
+        refresh()
+        saveTexts()
+    }
+
+    func closeStep() { history.close() }
+    func planNow() { if isPlanning { replan(after: 0) } }
+
+    func undoText() { go { $0.undo() } to: { $0.before } }
+    func redoText() { go { $0.redo() } to: { $0.after } }
+
+    private func go(_ step: (inout TextHistory) -> TextHistory.Step?, to: (TextHistory.Step) -> [TextBox]) {
+        guard !phase.isBusy, !isDragging, let s = step(&history) else { return }
+        // A step on another design opens it, so nothing changes out of sight.
+        if design?.id != s.design { choice = .design(s.design) }
+        texts[s.design] = to(s)
+        if text == nil { (isWriting, textID) = (false, nil) }
+        rewrites += 1
+        changed(s.design)
+    }
+
+    private func loadTexts(_ d: Design) {
+        switch store.load(d.file) {
+        case .texts(let t): texts[d.id] = t
+        case .unreadable(let f, let moved):
+            unreadable.append(Unreadable(file: f, design: d.name, moved: moved))
+            if !moved { blocked.insert(d.id) }
+        }
+    }
+
+    /// Soon, or at once. Numbers that are still being typed wait, as the settings do.
+    func saveTexts(now: Bool = false) {
+        saving?.cancel()
+        guard !unsaved.isEmpty, now || typing.isEmpty && !isDragging else { return }
+        guard now else {
+            saving = Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                if !Task.isCancelled, typing.isEmpty, !isDragging { saveTexts(now: true) }
+            }
+            return
+        }
+        for id in unsaved where !blocked.contains(id) {
+            guard let d = designs.first(where: { $0.id == id }) else { continue }
+            // It stays on the list if this fails, and is tried again with the next change.
+            if (try? store.save(texts[id] ?? [], of: d.file)) != nil { unsaved.remove(id) }
+        }
+    }
+
+    /// Where cards with only text are kept.
+    static var cards: URL { folder.appending(path: "Text cards").standardizedFileURL }
+    static func isBlank(_ file: URL) -> Bool { file.deletingLastPathComponent().standardizedFileURL.path == cards.path }
+
     // MARK: Planning
 
     var isCurrent: Bool { job != nil && jobKey == wanted && !isPlanning }
     /// The outline must be the shape that will be engraved, so not while a plan is being made.
-    var canTrace: Bool { !phase.isBusy && connected && isCurrent }
-    var canEngrave: Bool { canTrace && problem == nil && unfinished.isEmpty }
+    var canTrace: Bool { !phase.isBusy && connected && (isCurrent || isEmpty && !isPlanning) && unfinished.isEmpty }
+    var canEngrave: Bool { canTrace && isCurrent && problem == nil }
+    var hasOutline: Bool { isCurrent && job?.outline.isEmpty == false }
 
     private func key() -> Key? {
-        if isTest { return Key(metal: testMetal) }
+        if isTest { return Key(metal: metal) }
         guard let d = design else { return nil }
-        return Key(file: d.file, changed: Self.changed(d.file), recipe: recipe(of: d), finish: d.finish, invert: d.invert, metal: d.metal)
+        return Key(file: d.file, changed: Self.changed(d.file), solid: recipe(.solid, of: d), photo: recipe(.photo, of: d), style: d.style, invert: d.marksDark, metal: d.metal,
+                   texts: (texts[d.id] ?? []).filter { !Lettering.of($0).isEmpty })
     }
 
     /// Pictures for the designs that have not been opened yet.
     private func fillThumbnails() {
-        for d in designs {
-            let r = recipe(of: d)
+        // The open one gets its picture from its plan.
+        for d in designs where d.id != design?.id {
+            let solid = recipe(.solid, of: d), photo = recipe(.photo, of: d), texts = (texts[d.id] ?? []).compactMap(Lettered.init)
             Self.quiet.async { [weak self] in
                 guard let art = try? Artwork(d.file),
-                      let j = try? Engine.plan(svg: art.svg, recipe: r, finish: d.finish, invert: d.invert, metal: d.metal) else { return }
-                DispatchQueue.main.async { if let self, self.thumbnails[d.id] == nil { self.thumbnails[d.id] = j.image } }
+                      let j = try? Engine.plan(svg: art.svg, texts: texts, solid: solid, photo: photo, style: d.style, invert: d.marksDark, metal: d.metal) else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.thumbnails[d.id] == nil, self.designs.contains(where: { $0.id == d.id }) else { return }
+                    (self.thumbnails[d.id], self.finishes[d.id]) = (j.image, j.finishes)
+                }
             }
         }
     }
@@ -202,37 +430,79 @@ final class Model: ObservableObject {
         let k = key()
         guard k != wanted else { return }
         // Keep showing the old picture of the same design while its new one is made.
-        if k?.file != wanted?.file { job = nil }
+        if k?.file != wanted?.file { job = nil; bare = nil; bareKey = nil; shownTexts = [] }
+        // Let a slider, or a program that is still saving, settle first. Typing takes a little longer.
+        let pause = k?.texts == wanted?.texts ? 120 : 300
         wanted = k
         problem = nil
+        isEmpty = false
+        replan(after: pause)
+    }
+
+    private func replan(after pause: Int) {
         planning?.cancel()
-        guard let k else { job = nil; jobKey = nil; isPlanning = false; return }
+        guard let k = wanted else { job = nil; jobKey = nil; isPlanning = false; return }
         isPlanning = true
-        let id = design?.id
-        planning = Task {
-            // Let a slider, or a program that is still saving, settle first.
-            try? await Task.sleep(for: .milliseconds(120))
+        // The end of the drag starts it.
+        if isDragging { return }
+        let id = design?.id, texts = k.texts.compactMap(Lettered.init)
+        var art = k
+        art.texts = []
+        let hasBare = bareKey == art, isBlank = k.file.map(Self.isBlank) ?? false
+        planning = Task { [art] in
+            try? await Task.sleep(for: .milliseconds(pause))
             guard !Task.isCancelled else { return }
-            let got: Result<Job, Error> = await withCheckedContinuation { done in
-                Self.planner.async {
-                    done.resume(returning: Result {
-                        guard let file = k.file, let recipe = k.recipe, let finish = k.finish else {
-                            return try Engine.testCard(metal: k.metal)
+            @MainActor func plan(_ texts: [Lettered]) async -> (Result<Job, Error>, CGSize?) {
+                await withCheckedContinuation { done in
+                    Self.planner.async {
+                        var size: CGSize?
+                        let got = Result {
+                            guard let file = k.file, let solid = k.solid, let photo = k.photo else {
+                                return try Engine.testCard(metal: k.metal)
+                            }
+                            let art = try Artwork(file)
+                            size = Engine.size(of: art.svg)
+                            return try Engine.plan(svg: art.svg, texts: texts, solid: solid, photo: photo, style: k.style, invert: k.invert, metal: k.metal)
                         }
-                        let art = try Artwork(file)
-                        return try Engine.plan(svg: art.svg, recipe: recipe, finish: finish, invert: k.invert, metal: k.metal)
-                    })
+                        done.resume(returning: (got, size))
+                    }
                 }
             }
+            if !texts.isEmpty, !hasBare {
+                // The art alone comes first, to show under text that is being changed. It may be empty.
+                let (got, size) = await plan([])
+                guard !Task.isCancelled, wanted == k else { return }
+                (bare, bareKey) = ((try? got.get())?.image, art)
+                if let size { objectSize = size }
+            }
+            let (got, size) = await plan(texts)
             guard !Task.isCancelled, wanted == k else { return }
             isPlanning = false
+            if let size { objectSize = size }
+            shownTexts = k.texts
             switch got {
             case .success(let j):
                 (job, jobKey) = (j, k)
-                if let id { thumbnails[id] = j.image }
+                facts = j.facts
+                // A problem stops the engraving, and the picture stays.
+                if k.metal == .silver, k.file != nil {
+                    problem = silver == nil ? "Engrave the silver test card first and pick its best square. Nothing is known yet about how your silver cards mark."
+                        : j.finishes.contains(.photo) ? "Photos and fades can't be engraved on silver yet. Shapes and text can."
+                        : nil
+                }
+                if texts.isEmpty { (bare, bareKey) = (j.image, art) }
+                if let id { (thumbnails[id], finishes[id]) = (j.image, j.finishes) }
             case .failure(let e):
                 (job, jobKey) = (nil, nil)
-                problem = Self.sentence(e.localizedDescription)
+                facts = [:]
+                if texts.isEmpty { (bare, bareKey) = (nil, art) }
+                if isBlank, let id { thumbnails[id] = nil }
+                let said = e.localizedDescription
+                isEmpty = size != nil && said.contains("nothing")
+                problem = isBlank && texts.isEmpty ? "There is nothing to engrave yet. Add some text."
+                    // The engine speaks of artwork, and here there is only text.
+                    : isBlank && said.contains("nothing") ? "The text is off the card, so there is nothing to engrave."
+                    : Self.sentence(said)
             }
         }
     }
@@ -256,10 +526,15 @@ final class Model: ObservableObject {
     func settle() { if !phase.isBusy { phase = .ready } }
 
     func trace() {
-        guard canTrace, let size = job?.size else { return }
+        guard canTrace else { return }
+        let job = isCurrent ? job : nil, card = job?.size ?? objectSize
+        around = hasOutline ? .art : .card
         let length = 60.0
-        let stopper = Stopper(), start = Date()
-        begin(stopper, .tracing(left: length))
+        let tracer = Tracer(around), start = Date()
+        begin(tracer.stop, .tracing(left: length))
+        self.tracer = tracer
+        sounds.play(.ping)
+        sounds.keep(.ping, every: 3) { [weak self] in if case .tracing = self?.phase { true } else { false } }
         Task {
             while case .tracing = phase {
                 phase = .tracing(left: max(0, length - Date().timeIntervalSince(start)))
@@ -267,62 +542,88 @@ final class Model: ObservableObject {
             }
         }
         Self.laser.async {
-            let result = Result { try Engine.trace(size, seconds: length, stop: stopper) }
-            DispatchQueue.main.async { self.finish(result, title: "The red light stopped") { .ready } }
+            let result = Result { try tracer.run(job, on: card, seconds: length) }
+            DispatchQueue.main.async { self.finish(result, title: "The red light stopped", sound: .stopped) { .ready } }
         }
+    }
+
+    /// Moves the red light to the other shape. Only while it is tracing: this never starts it.
+    func show(_ a: Around) {
+        guard case .tracing = phase, let tracer, a != around, a == .card || hasOutline else { return }
+        around = a
+        tracer.show(a)
     }
 
     /// FIRES THE LASER. Only the hold button calls this, once it has been held for its full time.
     func engraveAfterHold() {
         guard canEngrave, let job else { return }
         let stopper = Stopper(), start = Date()
-        begin(stopper, .engraving(done: 0, total: job.seconds))
+        begin(stopper.stop, .engraving(done: 0, total: job.seconds))
+        heard = .distantPast
+        // The beat is only for a laser that has just reported progress.
+        sounds.keep(.beat, every: 4) { [weak self] in self.map { Date().timeIntervalSince($0.heard) < 3 } ?? false }
         Self.laser.async {
             var last = Date.distantPast
             let result = Result {
                 try Engine.engrave(job, stop: stopper) { done, total in
                     guard Date().timeIntervalSince(last) > 0.1 else { return }
                     last = Date()
-                    DispatchQueue.main.async { if case .engraving = self.phase { self.phase = .engraving(done: done, total: total) } }
+                    DispatchQueue.main.async {
+                        guard case .engraving = self.phase else { return }
+                        // The first report means that the laser is running.
+                        if self.heard == .distantPast { self.sounds.play(.start) }
+                        self.heard = Date()
+                        self.phase = .engraving(done: done, total: total)
+                    }
                 }
             }
             DispatchQueue.main.async {
-                self.finish(result, title: "Engraving stopped") { .done(seconds: Date().timeIntervalSince(start)) }
+                self.finish(result, title: "Engraving stopped", sound: .finish) { .done(seconds: Date().timeIntervalSince(start)) }
             }
         }
     }
 
     func stop() {
-        guard phase.isBusy, let stopper else { return }
-        stopper.stop()
+        guard phase.isBusy, let halt else { return }
+        halt()
         stopAsked = true
         phase = .stopping
     }
 
-    private func begin(_ s: Stopper, _ p: Phase) {
-        (stopper, stopAsked, phase) = (s, false, p)
+    private func begin(_ stop: @escaping () -> Void, _ p: Phase) {
+        // Text is locked while the laser moves. This changes nothing that is engraved.
+        select(nil)
+        (halt, stopAsked, phase) = (stop, false, p)
         // The Mac must not nap or sleep in the middle of a job.
         awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .latencyCritical], reason: "Running the laser")
     }
 
-    private func finish(_ r: Result<Void, Error>, title: String, _ next: () -> Phase) {
-        stopper = nil
+    private func finish(_ r: Result<Void, Error>, title: String, sound: Sound, _ next: () -> Phase) {
+        (halt, tracer) = (nil, nil)
+        sounds.rest()
         if let awake { ProcessInfo.processInfo.endActivity(awake) }
         awake = nil
         switch r {
         case .success:
             phase = next()
+            sounds.play(sound)
         case .failure(let e):
             let text = Self.sentence(e.localizedDescription)
             if text.contains("BEAM MAY STILL BE ON") {
                 phase = .failed(title: "Switch the laser off", text: "It did not confirm that the beam is off.")
+                sounds.alarm()
             } else if stopAsked, text.contains("beam is off") {
                 phase = .failed(title: "Stopped", text: "The laser has stopped and the beam is off.")
+                sounds.play(.stopped)
             } else {
                 phase = .failed(title: title, text: text)
+                sounds.play(.problem)
             }
         }
-        if case .failure(let e) = r, e.localizedDescription.contains("BEAM MAY STILL BE ON") { Self.warn(e.localizedDescription) }
+        if case .failure(let e) = r, e.localizedDescription.contains("BEAM MAY STILL BE ON") {
+            Self.warn(e.localizedDescription)
+            sounds.quiet()
+        }
         if quitting {
             quitting = false
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -344,6 +645,11 @@ final class Model: ObservableObject {
     /// Quitting in the middle of a run stops the laser first.
     private var quitting = false
     func mayQuit() -> NSApplication.TerminateReply {
+        // 1 and 10 counted on the way to 101, and must not be what is saved.
+        for name in unfinished { typing[name]?() }
+        typing = [:]
+        select(nil)
+        saveTexts(now: true)
         guard phase.isBusy else { return .terminateNow }
         quitting = true
         stop()
@@ -358,11 +664,18 @@ final class Model: ObservableObject {
     // MARK: Saving
 
     private func load() {
-        if let data = try? Data(contentsOf: Self.settings), let s = try? JSONDecoder().decode(Saved.self, from: data) {
-            (designs, solid, photo, testMetal) = (s.designs, s.solid, s.photo, s.testMetal)
+        do {
+            let s = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: Self.settings))
+            (designs, solid, photo, testMetal, silver, testsSilver) = (s.designs, s.solid, s.photo, s.testMetal, s.silver, s.testsSilver ?? false)
             return
+        } catch CocoaError.fileReadNoSuchFile {
+            // The first run.
+        } catch {
+            let kept = TextStore.aside(Self.settings)
+            canSave = kept != nil
+            unreadable.append(Unreadable(file: kept ?? Self.settings, design: nil, moved: canSave))
         }
-        // First run: put the example cards somewhere they can be opened and edited.
+        // Put the example cards somewhere they can be opened and edited.
         let to = Self.folder.appending(path: "Examples")
         try? FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
         for (name, metal) in [("Ace of spades", Metal.black), ("Lunavane", .blue), ("Saturn", .red)] {
@@ -374,9 +687,9 @@ final class Model: ObservableObject {
     }
 
     private func save() {
-        guard !loading else { return }
+        guard !loading, canSave, typing.isEmpty else { return }
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-        let s = Saved(designs: designs, solid: solid, photo: photo, testMetal: testMetal)
+        let s = Saved(designs: designs, solid: solid, photo: photo, testMetal: testMetal, silver: silver, testsSilver: testsSilver ? true : nil)
         try? JSONEncoder().encode(s).write(to: Self.settings, options: .atomic)
     }
 }

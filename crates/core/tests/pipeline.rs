@@ -352,4 +352,17 @@ fn wide_dashes_are_dashed_once() {
     }).collect();
     assert_eq!(dashes.len(), 5, "{dashes:?}");
     assert!(dashes.iter().all(|w| (w - 5.0).abs() < 0.01), "{dashes:?}");
+    // Uneven patterns and offsets would show a second dashing.
+    let widths = |dash: &str| {
+        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'><path d='M0 10H30' fill='none' stroke='#000' stroke-width='2' {dash}/></svg>");
+        let a = art::load(&svg, 0.1, 0.01).unwrap();
+        let mut spans: Vec<_> = a.regions.iter().flat_map(|r| &r.contours).map(|c| {
+            let x = c.iter().map(|p| p.0);
+            (x.clone().fold(f64::MAX, f64::min), x.fold(f64::MIN, f64::max))
+        }).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        spans.iter().map(|s| (s.1 - s.0).round() as i32).collect::<Vec<_>>()
+    };
+    assert_eq!(widths("stroke-dasharray='5 3' stroke-dashoffset='2'"), [3, 5, 5, 5]);
+    assert_eq!(widths("stroke-dasharray='8 2 3 2'"), [8, 3, 8, 3]);
 }
